@@ -459,6 +459,20 @@ def create_web_app(
         db.upsert_part(excluded)
         return RedirectResponse(url=f"/parts/{repo_id}?notice=excluded", status_code=303)
 
+    @app.post("/parts/{repo_id:path}/review-done")
+    async def part_review_done(repo_id: str, next_url: str = Form("")) -> Response:
+        existing = db.get_part(repo_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Part not found")
+        db.upsert_part(existing.model_copy(update={"needs_review": False}))
+        clean_next = next_url.strip()
+        target = (
+            clean_next
+            if clean_next.startswith("/") and not clean_next.startswith("//")
+            else f"/parts/{repo_id}?notice=reviewed"
+        )
+        return RedirectResponse(url=target, status_code=303)
+
     @app.post("/parts/{repo_id:path}/delete")
     async def part_delete(repo_id: str) -> Response:
         db.delete_part(repo_id)

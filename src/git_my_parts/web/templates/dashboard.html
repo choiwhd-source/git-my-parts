@@ -91,6 +91,7 @@
           {% set st_disp = display_statuses.get(p.repo_id, p.status) %}
           <span class="badge {{ st_disp }}">{{ st_disp }}</span><br/>
           <span style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
+          {% if p.needs_review %}<br/><span style="font-size:0.76rem;color:var(--warn);">검토 필요 (AI 확신도 {{ "%.0f"|format(p.scores.confidence * 100) }}% &lt; 60%)</span>{% endif %}
           {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
         </td>
         <td>{{ p.static_metrics.stars }}</td>
@@ -104,7 +105,15 @@
             {{ p.one_line_pitch or p.drop_reason or "-" }}
           {% endif %}
         </td>
-        <td><a href="/parts/{{ p.repo_id }}">편집</a></td>
+        <td>
+          <a href="/parts/{{ p.repo_id }}">편집</a>
+          {% if p.needs_review %}
+          <form method="post" action="/parts/{{ p.repo_id }}/review-done" style="margin-top:6px;">
+            <input type="hidden" name="next_url" value="{{ '/?needs_review=1' if needs_review else '/' }}" />
+            <button type="submit" class="secondary" style="padding:3px 8px;font-size:0.75rem;">검토 완료</button>
+          </form>
+          {% endif %}
+        </td>
       </tr>
       {% else %}
       <tr><td colspan="6" style="color:var(--muted);text-align:center;">조건에 맞는 부품이 없습니다.</td></tr>

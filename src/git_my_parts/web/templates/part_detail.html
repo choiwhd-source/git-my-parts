@@ -21,6 +21,28 @@
 <div class="panel" style="border-color:var(--warn);color:var(--warn);">
   <strong>영구 제외 처리되었습니다.</strong> 검색에서 제외되며 향후 자동 크롤링에서도 재수집되지 않습니다.
 </div>
+{% elif notice == "reviewed" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>검토 완료 처리되었습니다.</strong>
+</div>
+{% endif %}
+
+{% if part.needs_review %}
+<div class="panel" style="border-color:var(--warn);">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <span class="badge PENDING">검토 필요</span>
+      <strong style="margin-left:8px;">AI 확신도 {{ "%.0f"|format(part.scores.confidence * 100) }}% (&lt; 60%)</strong>
+      <span style="color:var(--muted);font-size:0.85rem;margin-left:8px;">실무 가치 확률 {{ "%.0f"|format(part.is_valuable_prob * 100) }}%</span>
+    </div>
+    <form method="post" action="/parts/{{ part.repo_id }}/review-done">
+      <button type="submit">검토 완료</button>
+    </form>
+  </div>
+  <p style="margin:8px 0 0 0;color:var(--muted);font-size:0.88rem;">
+    AI 확신도가 60% 미만이어서 검토 표시가 붙었습니다. 요약·분류가 적절하면 [검토 완료]를 누르거나 수정 후 저장하세요.
+  </p>
+</div>
 {% endif %}
 
 {% if drop_info %}

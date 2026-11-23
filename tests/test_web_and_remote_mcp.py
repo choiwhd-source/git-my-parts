@@ -457,3 +457,62 @@ def test_web_dashboard_sorting_and_source_filtering(tmp_path: Path) -> None:
         by_invalid = client.get("/?sort=DROP_TABLE", headers=headers).text
         assert by_invalid.index("a/trend-tool") < by_invalid.index("b/manual-tool")
         assert by_invalid.index("b/manual-tool") < by_invalid.index("c/evergreen-tool")
+
+
+def test_web_needs_review_reason_and_one_click_done(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "review.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/uncertain",
+            url="https://github.com/o/uncertain",
+            source_track="manual",
+            priority="P0",
+            status="ANALYZED",
+            is_valuable_prob=0.52,
+            scores=RubricScores(total_score=4.05, confidence=0.52),
+            needs_review=True,
+        )
+    )
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        dash = client.get("/?needs_review=1", headers=headers)
+        assert dash.status_code == 200
+        assert "AI 확신도 52%" in dash.text
+        assert "검토 완료" in dash.text
+
+        detail = client.get("/parts/o/uncertain", headers=headers)
+        assert detail.status_code == 200
+        assert "AI 확신도 52%" in detail.text
+        assert "실무 가치 확률 52%" in detail.text
+        assert "검토 완료" in detail.text
+
+        # Open redirect URL is rejected and falls back safely to detail notice
+        evil = client.post(
+            "/parts/o/uncertain/review-done",
+            headers=headers,
+            data={"next_url": "https://evil.com/phish"},
+            follow_redirects=False,
+        )
+        assert evil.status_code == 303
+        assert evil.headers["location"] == "/parts/o/uncertain?notice=reviewed"
+        part_after = db.get_part("o/uncertain")
+        assert part_after is not None
+        assert part_after.needs_review is False
+
+        # Safe local next_url is respected
+        db.upsert_part(part_after.model_copy(update={"needs_review": True}))
+        local_next = client.post(
+            "/parts/o/uncertain/review-done",
+            headers=headers,
+            data={"next_url": "/?needs_review=1"},
+            follow_redirects=False,
+        )
+        assert local_next.status_code == 303
+        assert local_next.headers["location"] == "/?needs_review=1"
+        part_final = db.get_part("o/uncertain")
+        assert part_final is not None
+        assert part_final.needs_review is False
