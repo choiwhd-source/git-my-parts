@@ -19,7 +19,7 @@
 <div class="panel" style="border-color:var(--warn);">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
-      <span class="badge SKIPPED">{{ drop_info.stage_label }}</span>
+      <span class="badge {{ display_status }}">{{ drop_info.stage_label }}</span>
       <strong style="margin-left:8px;">{{ drop_info.summary }}</strong>
       <span style="color:var(--muted);font-size:0.82rem;margin-left:8px;">({{ drop_info.raw_reason }})</span>
     </div>

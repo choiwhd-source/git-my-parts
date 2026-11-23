@@ -332,3 +332,95 @@ def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_pa
         assert excluded_detail.status_code == 200
         assert "사용자 영구 제외" in excluded_detail.text
         assert "영구 제외 처리되었습니다." in excluded_detail.text
+
+        # 6. Excluded items are hidden from default dashboard and SKIPPED, shown under EXCLUDED
+        dash_default = client.get("/", headers=headers)
+        assert dash_default.status_code == 200
+        assert "o/demo" not in dash_default.text
+
+        dash_skipped = client.get("/?status=SKIPPED", headers=headers)
+        assert dash_skipped.status_code == 200
+        assert "o/demo" not in dash_skipped.text
+
+        dash_excluded = client.get("/?status=EXCLUDED", headers=headers)
+        assert dash_excluded.status_code == 200
+        assert "o/demo" in dash_excluded.text
+        assert "EXCLUDED" in dash_excluded.text
+        assert db.get_catalog_stats()["excluded"] == 1
+
+
+def test_web_dashboard_sorting_and_source_filtering(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "sort.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="b/manual-tool",
+            url="https://github.com/b/manual-tool",
+            source_track="manual",
+            priority="P0",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=1500, main_language="Python"),
+            scores=RubricScores(total_score=4.0),
+            user_rating=5.0,
+            use_count=3,
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="a/trend-tool",
+            url="https://github.com/a/trend-tool",
+            source_track="trend",
+            priority="P1",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=50000, main_language="TypeScript"),
+            scores=RubricScores(total_score=4.5),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="c/evergreen-tool",
+            url="https://github.com/c/evergreen-tool",
+            source_track="evergreen",
+            priority="P2",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=10000, main_language="Go"),
+            scores=RubricScores(total_score=3.8),
+        )
+    )
+
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        # 1. Source filtering
+        manual_only = client.get("/?source=manual", headers=headers)
+        assert manual_only.status_code == 200
+        assert "b/manual-tool" in manual_only.text
+        assert "수동 추가" in manual_only.text
+        assert "a/trend-tool" not in manual_only.text
+
+        auto_only = client.get("/?source=auto", headers=headers)
+        assert auto_only.status_code == 200
+        assert "a/trend-tool" in auto_only.text
+        assert "c/evergreen-tool" in auto_only.text
+        assert "b/manual-tool" not in auto_only.text
+
+        # 2. Sort by stars (50000 -> 10000 -> 1500)
+        by_stars = client.get("/?sort=stars", headers=headers).text
+        assert by_stars.index("a/trend-tool") < by_stars.index("c/evergreen-tool")
+        assert by_stars.index("c/evergreen-tool") < by_stars.index("b/manual-tool")
+
+        # 3. Sort by usage / user_rating (b/manual-tool has 5.0★ + 3 uses)
+        by_usage = client.get("/?sort=usage", headers=headers).text
+        assert by_usage.index("b/manual-tool") < by_usage.index("a/trend-tool")
+
+        # 4. Sort by name (a -> b -> c)
+        by_name = client.get("/?sort=name", headers=headers).text
+        assert by_name.index("a/trend-tool") < by_name.index("b/manual-tool")
+        assert by_name.index("b/manual-tool") < by_name.index("c/evergreen-tool")
+
+        # 5. Invalid sort falls back safely to default score order (4.5 -> 4.0 -> 3.8)
+        by_invalid = client.get("/?sort=DROP_TABLE", headers=headers).text
+        assert by_invalid.index("a/trend-tool") < by_invalid.index("b/manual-tool")
+        assert by_invalid.index("b/manual-tool") < by_invalid.index("c/evergreen-tool")

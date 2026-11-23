@@ -21,6 +21,15 @@ from git_my_parts.models import (
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
+_SORT_ORDER_SQL: dict[str, str] = {
+    "score": "total_score DESC, stars DESC",
+    "recent": "updated_at DESC, created_at DESC",
+    "stars": "stars DESC, total_score DESC",
+    "usage": "COALESCE(user_rating, 0) DESC, use_count DESC, total_score DESC",
+    "name": "LOWER(repo_id) ASC",
+}
+
+
 class CatalogDB:
     """Thread-safe SQLite WAL repository for parts catalog, FTS5, and metadata."""
 
@@ -409,13 +418,30 @@ class CatalogDB:
         min_stars: int = 0,
         query: str | None = None,
         limit: int = 100,
+        include_excluded: bool = True,
+        source_track: str | None = None,
+        sort_by: str = "score",
     ) -> list[PartRecord]:
         """List catalog parts filtered by status, type, review flag, stars, or text."""
         clauses: list[str] = []
         params: list[object] = []
-        if status:
+        if status == "EXCLUDED":
+            clauses.append(
+                "status = 'SKIPPED' AND drop_reason IN ('user_excluded', 'marked_collection_noise')"
+            )
+        elif status == "SKIPPED":
+            clauses.append(
+                "status = 'SKIPPED' AND "
+                "drop_reason NOT IN ('user_excluded', 'marked_collection_noise')"
+            )
+        elif status:
             clauses.append("status = ?")
             params.append(status)
+        elif not include_excluded:
+            clauses.append(
+                "NOT (status = 'SKIPPED' AND "
+                "drop_reason IN ('user_excluded', 'marked_collection_noise'))"
+            )
         if component_type:
             clauses.append("component_type = ?")
             params.append(component_type)
@@ -425,6 +451,11 @@ class CatalogDB:
         if min_stars > 0:
             clauses.append("stars >= ?")
             params.append(min_stars)
+        if source_track == "auto":
+            clauses.append("source_track IN ('trend', 'evergreen')")
+        elif source_track in {"manual", "trend", "evergreen"}:
+            clauses.append("source_track = ?")
+            params.append(source_track)
         if query and query.strip():
             like = f"%{query.strip()}%"
             clauses.append(
@@ -434,10 +465,8 @@ class CatalogDB:
             params.extend([like, like, like, like])
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = (
-            f"SELECT * FROM parts_catalog {where_sql} "
-            "ORDER BY total_score DESC, stars DESC LIMIT ?"
-        )
+        order_sql = _SORT_ORDER_SQL.get(sort_by, _SORT_ORDER_SQL["score"])
+        sql = f"SELECT * FROM parts_catalog {where_sql} ORDER BY {order_sql} LIMIT ?"
         params.append(limit)
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -470,7 +499,16 @@ class CatalogDB:
             )
             skipped = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'SKIPPED'"
+                    "SELECT COUNT(*) FROM parts_catalog "
+                    "WHERE status = 'SKIPPED' "
+                    "AND drop_reason NOT IN ('user_excluded', 'marked_collection_noise')"
+                ).fetchone()[0]
+            )
+            excluded = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog "
+                    "WHERE status = 'SKIPPED' "
+                    "AND drop_reason IN ('user_excluded', 'marked_collection_noise')"
                 ).fetchone()[0]
             )
             needs_review = int(
@@ -488,6 +526,7 @@ class CatalogDB:
             "analyzed": analyzed,
             "pending": pending,
             "skipped": skipped,
+            "excluded": excluded,
             "needs_review": needs_review,
             "provisional": provisional,
         }

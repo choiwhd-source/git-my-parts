@@ -42,6 +42,16 @@ def _split_csv(raw: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+_USER_EXCLUDED_REASONS = frozenset({"user_excluded", "marked_collection_noise"})
+
+
+def get_display_status(part: PartRecord) -> str:
+    """Return UI display status, separating user-excluded items from AI-skipped ones."""
+    if part.status == "SKIPPED" and (part.drop_reason or "").strip() in _USER_EXCLUDED_REASONS:
+        return "EXCLUDED"
+    return part.status
+
+
 def _tokens_match(provided: str, expected: str) -> bool:
     """Constant-time UTF-8 safe token comparison (handles non-ASCII input safely)."""
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
@@ -248,6 +258,8 @@ def create_web_app(
         component_type: str = "",
         min_stars: int = 0,
         needs_review: str = "",
+        source: str = "",
+        sort: str = "score",
         error: str = "",
     ) -> Response:
         parts = db.list_parts(
@@ -256,6 +268,9 @@ def create_web_app(
             needs_review=True if needs_review == "1" else None,
             min_stars=min_stars,
             query=q or None,
+            include_excluded=(status == "EXCLUDED"),
+            source_track=source or None,
+            sort_by=sort,
         )
         stats = db.get_catalog_stats()
         drop_explanations = {
@@ -263,6 +278,7 @@ def create_web_app(
             for p in parts
             if p.status == "SKIPPED" and (info := explain_drop_reason(p)) is not None
         }
+        display_statuses = {p.repo_id: get_display_status(p) for p in parts}
         return templates.TemplateResponse(
             request,
             "dashboard.html",
@@ -270,11 +286,14 @@ def create_web_app(
                 "parts": parts,
                 "stats": stats,
                 "drop_explanations": drop_explanations,
+                "display_statuses": display_statuses,
                 "q": q,
                 "status": status,
                 "component_type": component_type,
                 "min_stars": min_stars,
                 "needs_review": needs_review == "1",
+                "source": source,
+                "sort": sort,
                 "error": error,
             },
         )
@@ -354,6 +373,7 @@ def create_web_app(
                 "reviews": db.list_part_reviews(repo_id),
                 "feedback_tags": FEEDBACK_TAGS,
                 "drop_info": explain_drop_reason(part),
+                "display_status": get_display_status(part),
                 "notice": notice,
             },
         )

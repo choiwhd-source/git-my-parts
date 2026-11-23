@@ -6,6 +6,7 @@
   <div class="card"><div>ANALYZED</div><div class="num" style="color:var(--ok);">{{ stats.analyzed }}</div></div>
   <div class="card"><div>PENDING</div><div class="num" style="color:var(--warn);">{{ stats.pending }}</div></div>
   <div class="card"><div>SKIPPED</div><div class="num" style="color:var(--muted);">{{ stats.skipped }}</div></div>
+  <div class="card"><div>EXCLUDED</div><div class="num" style="color:#f472b6;">{{ stats.excluded }}</div></div>
   <div class="card"><div>검토 필요</div><div class="num" style="color:var(--bad);">{{ stats.needs_review }}</div></div>
 </div>
 
@@ -29,7 +30,7 @@
     <input name="q" value="{{ q }}" placeholder="검색어 (repo, 요약, 키워드)" />
     <select name="status">
       <option value="">전체 상태</option>
-      {% for st in ["ANALYZED", "PENDING", "SKIPPED", "FAILED"] %}
+      {% for st in ["ANALYZED", "PENDING", "SKIPPED", "EXCLUDED", "FAILED"] %}
       <option value="{{ st }}" {% if status == st %}selected{% endif %}>{{ st }}</option>
       {% endfor %}
     </select>
@@ -38,6 +39,20 @@
       {% for ct in ["Code_Tool", "MCP_Server", "Prompt_Skill", "Planning_Spec_Workflow"] %}
       <option value="{{ ct }}" {% if component_type == ct %}selected{% endif %}>{{ ct }}</option>
       {% endfor %}
+    </select>
+    <select name="source">
+      <option value="">전체 출처</option>
+      <option value="manual" {% if source == "manual" %}selected{% endif %}>내가 추가 (수동)</option>
+      <option value="auto" {% if source == "auto" %}selected{% endif %}>자동 수집 전체</option>
+      <option value="trend" {% if source == "trend" %}selected{% endif %}>자동 · 트렌드</option>
+      <option value="evergreen" {% if source == "evergreen" %}selected{% endif %}>자동 · 명작</option>
+    </select>
+    <select name="sort">
+      <option value="score" {% if sort == "score" %}selected{% endif %}>종합 점수순</option>
+      <option value="recent" {% if sort == "recent" %}selected{% endif %}>최신 등록/갱신순</option>
+      <option value="stars" {% if sort == "stars" %}selected{% endif %}>스타 인기순</option>
+      <option value="usage" {% if sort == "usage" %}selected{% endif %}>내 평점 · 활용도순</option>
+      <option value="name" {% if sort == "name" %}selected{% endif %}>이름순 (A-Z)</option>
     </select>
     <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="최소 스타" style="width:110px;" />
     <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> 검토 필요만</label>
@@ -61,11 +76,20 @@
       {% for p in parts %}
       <tr>
         <td>
-          <a href="/parts/{{ p.repo_id }}"><strong>{{ p.repo_id }}</strong></a><br/>
+          <a href="/parts/{{ p.repo_id }}"><strong>{{ p.repo_id }}</strong></a>
+          {% if p.source_track == "manual" %}
+            <span class="src-tag manual">수동 추가</span>
+          {% elif p.source_track == "trend" %}
+            <span class="src-tag auto">자동·트렌드</span>
+          {% else %}
+            <span class="src-tag auto">자동·명작</span>
+          {% endif %}
+          <br/>
           <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>
         </td>
         <td>
-          <span class="badge {{ p.status }}">{{ p.status }}</span><br/>
+          {% set st_disp = display_statuses.get(p.repo_id, p.status) %}
+          <span class="badge {{ st_disp }}">{{ st_disp }}</span><br/>
           <span style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
           {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
         </td>
