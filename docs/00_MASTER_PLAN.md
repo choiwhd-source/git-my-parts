@@ -1,0 +1,158 @@
+# 프로젝트 마스터 기획서: git-my-parts (GitMyParts)
+> **GitHub 오픈소스 자동 수집·정밀 채점 및 IDE 즉시 조립을 위한 나만의 코드·프롬프트 부품 아카이브 & MCP 시스템**
+
+---
+
+## 1. 프로젝트 개요
+
+### 1.1 추진 배경 및 문제 정의 (As-Is vs To-Be)
+기존의 GitHub 트렌드 수집 및 LLM 요약 보고서 방식(`github_trend_vault`)은 정보 습득과 열람에는 유리하나, 실제 개발 프로젝트에 필요한 코드나 프롬프트를 즉시 찾아 이식하는 단계에서 구조적 한계가 존재했다. 이에 따라 기존 프로젝트와 완전히 분리된 **순수 부품 카탈로그 및 IDE 전용 MCP 엔진**으로 `git-my-parts`를 구축한다.
+
+| 구분 | 기존 방식 (`github_trend_vault`) | 신규 설계 (`git-my-parts`) |
+| :--- | :--- | :--- |
+| **패러다임** | 사람이 읽는 뉴스레터 & 마크다운 위키 | **IDE 코딩 AI가 실시간 쿼리하는 자율형 부품 검색 엔진(MCP)** |
+| **수집 범위** | 일간/주간 급상승 트렌드 위주 (기존 명작 누락) | **3트랙 수집** (트렌드 + 검증된 명작 Evergreen + 수동 P0 URL 인입) |
+| **워크플로우** | 텔레그램/웹 수동 승인 대기 후 분석 (병목 발생) | **100% 무인 자동화 파이프라인** (전처리 → 채점 → 핵심 경로 인덱싱) |
+| **저장 단위** | 레포지토리 단위 비정형 마크다운 보고서 & Git Push | **고정 2단계 분류 + 7대 루브릭 정밀 점수 + 핵심 파일 경로 카탈로그** |
+| **토큰/비용** | 코드/문서 전체 요약 시 높은 API 비용 및 할당량 소진 | **0토큰 정적 분석 + Decision 1(출력 토큰 0) + 4단계 무료 폴백** |
+| **검색 및 적용** | 보고서 직접 검색 및 수동 코드 포팅의 어려움 | **개인용 MCP 서버(`git-my-parts-mcp`)**를 통한 하이브리드 검색 및 실시간 코드 추출·이식 |
+
+### 1.2 핵심 목표
+1. **수집-저장-적용 단위의 일치:** 레포지토리를 통째로 관리하지 않고, 즉시 재사용 가능한 **'기획/설계/스펙 템플릿'**, **'프롬프트/룰셋'**, 그리고 **'독립 툴/코드'** 부품(Parts) 단위로 인덱싱한다.
+2. **초저비용·무중단 파이프라인:** 정적 분석과 `Gemini Decision 1`(로그 확률 기반 가중 채점)을 결합해 토큰 소모를 극소화하고, 할당량 소진 시에도 멈추지 않는 자가 복구(Self-Healing) 아키텍처를 구축한다.
+3. **IDE 네이티브 워크플로우:** 코딩이나 설계 중 에디터(Cursor, Claude Code, Antigravity 등)에서 자연어 및 부품 유형(`component_type`)으로 아카이브를 검색하고, 필요한 파일 코드나 스펙 템플릿만 지연 추출(Lazy Extraction)하여 내 프로젝트에 즉시 조립한다.
+
+---
+
+## 2. 전체 시스템 아키텍처
+
+```text
+[1. 3-Track 수집기] (GitHub API / CLI / Telegram Bot)
+  ├─ Track 1 (P1): 일간/주간 트렌드 (키워드: ai, llm, skill, agent, mcp, spec-driven, prd, architecture, workflow, planning, claude-code, cursorrules 등)
+  ├─ Track 2 (P2): 검증된 명작(Evergreen) 정기 검색 & Awesome 리스트 파싱
+  └─ Track 3 (P0): 수동 URL 입력 & 기존 Vault 시드 데이터 인입 (최우선 큐 적재)
+          │
+          ▼
+[2a. 0토큰 전처리 & 원시 정적 팩트 추출] (Pure Python: collector/preprocessor.py)
+  ├─ 중복/빈 레포/순수 외부 북마크(Awesome) 1차 컷 (내부 파일 목차 링크와 외부 타 레포 링크 구분, is_template 보호)
+  ├─ Git Trees API로 Clone 없이 전체 파일 구조 획득 & 노이즈 제거 (후보 ≤ 250개 압축, truncated 폴백, ≤ 3개 소형 레포 경로 자동 확정)
+  ├─ 의존성 매니페스트 파싱 & 불리언 플래그(has_mcp, has_prompts) Python 정규식 선(先)확정 (Short-circuit)
+  ├─ 원시 정적 팩트(StaticMetrics) 추출 (유형별 팩트 점수 계산은 3a에서 component_type 확정 직후 수행)
+  └─ README 60~80% 다이어트 (다국어 중복·배지·HTML·기여자 제거, ≤ 2,500토큰, <untrusted_readme> 샌드박싱)
+          │
+          ▼
+[3. 지능형 판단·정성 채점 & 팩트 결합 엔진] (우선순위 큐 + 무료 할당량 폴백 + Self-Healing)
+  ├─ Tier 1 (메인, 3a): Gemini Decision 1 (1회 호출, 문맥 이해와 정성 평가에만 집중)
+  │    • [Yes/No] 저장 가치(과장 광고 vs 진짜 실무 도구/기획 템플릿 판별) + Python 미확정 플래그 보완
+  │    • [Choice] 부품 유형 (Code_Tool | MCP_Server | Prompt_Skill | Planning_Spec_Workflow)
+  │    • [Choice] 고정 21개 정규 소분류(taxonomy_l2) 단일 선택 → Python 매핑으로 taxonomy_l1 결정론적 파생
+  │    • [Score]  3.5개 정성 루브릭(성능 우위·호환성·미래가치·아키텍처/문서 퀄리티 50%) 1~5 logprobs 가중 채점
+  │    • [Choice] (파일 4개 이상 레포만) 후보 경로 중 핵심 코드(Top-3), 프롬프트(Top-2), 기획/설계/워크플로우(Top-2) 경로 추출
+  ├─ Stage 3b (Python 결합): 확정된 component_type별 3.5개 팩트 지표 산출(fact_scorer) + AI 점수 결합(rubric_blender)
+  ├─ Tier 2 (폴백): Gemini Flash-Lite Structured Output (is_provisional=True 기록)
+  ├─ Tier 3 (폴백): Gemini Flash / 가용 무료 모델 (is_provisional=True 기록)
+  └─ Tier 4 (이월): PENDING 상태 보존 후 익일 할당량 리셋 시각(KST 09:00) 자동 재개
+          │ ((is_valuable >= 동적 임계치 AND 종합 점수 >= 3.2) OR P0 수동 인입 레포만 진행)
+          ▼
+[4. 고품질 검색 요약 & 임베딩 + 4조건 중복 그룹핑] (Gemini Flash-Lite + Python Vector Grouping)
+  ├─ 통과 레포 및 P0 수동 레포에 대해 한/영 키워드 통합 3줄 요약 JSON 생성 (429 비상시에만 Python 첫 문단 추출 폴백)
+  └─ [동일 언어 + 동일 부품유형 + 동일 소분류 + 코사인 유사도 ≥ 임계치] 4조건 일치 시 최고점 대표 부품 중심으로 alternatives 그룹핑 (2-hop 체인 방지)
+          │
+          ▼
+[5. 경량 하이브리드 저장소] (SQLite WAL + busy_timeout + FTS5 + Vector Index)
+  └─ 카탈로그 메타데이터 + 7대 루브릭 점수 + 핵심 파일 경로 + 전문 검색(BM25) + 벡터 임베딩 + system_config 통합 저장
+          │
+          ▼
+[6. 개인용 MCP 서버 (git-my-parts-mcp)] (FastMCP) ◀───▶ [개발 IDE: Cursor / Claude Code / Antigravity]
+  ├─ Tool 1: search_parts()      → 카테고리/의존성 필터 + 의미/키워드 하이브리드 결합(선형 가중합 기본 / RRF 벤치마크 선택) + 루브릭 동적 가중치 탐색
+  ├─ Tool 2: fetch_part_code()   → 선택된 부품의 핵심 파일만 실시간 Raw 추출 & 다중 언어 스마트 슬라이싱 (use_count + 1 기록)
+  └─ Tool 3: add_manual_repo()   → 수동 URL 인입 시 [0토큰 'Why Missed?' 누락 원인 자동 진단 + 오답노트 기록 + P0 즉시 분석] 원스톱 처리
+          │
+          ▼
+[7. 자가 진화 피드백 루프 (Self-Evolving Audit Engine)] (월 1회 정기 배치 또는 수동 트리거)
+  └─ 오답노트(missed_viral_logs) + 탈락 이력(drop_stage) + 실사용(use_count) SQL 집계 → 신규 유행 키워드/임계치/공백 영역 보강 제안 & 원클릭 동적 반영
+```
+
+---
+
+## 2.5 역할 분담 원칙: Python 팩트 계산(0토큰) vs Gemini AI 문맥 평가
+
+숫자·구조·키워드 패턴으로 알 수 있는 영역은 **100% Python으로 계산하여 LLM 환각(Hallucination)을 원천 차단**하고, Gemini AI는 오직 **'문맥 이해, 가치 판별, 정성 평가, 한/영 검색 요약'**에만 집중 투자하여 정확도와 비용 효율을 동시에 극대화한다.
+
+| 작업 단계 | Python 스크립트 (토큰 0원 · 팩트 기반 100% 객관성) | Gemini AI (최소 토큰 집중 투자 · 고차원 문맥 추론) |
+| :--- | :--- | :--- |
+| **1차 필터링** | 스타/커밋/아카이브/빈 레포 컷 + **외부 타 레포 링크 밀도 기반 순수 북마크(Awesome) 컷** (내부 파일 목차 링크는 보존) | - |
+| **입력 정제** | README **다국어(중국어/일본어 등) 중복 블록·배지·HTML·기여자 제거(60~80% 압축)**, 파일트리 ≤250개 압축 | - |
+| **플래그 탐지** | `has_mcp`, `has_prompts` 정규식/매니페스트 **선(先)확정 (Short-circuit)** | `is_valuable` (과장 광고 vs 진짜 실무 도구/기획 템플릿 판별) + Python 미확정 플래그 문맥 보완 |
+| **카테고리 분류** | `taxonomy_l2` → `taxonomy_l1` 결정론적 매핑 파생 | **Decision 1:** 문맥 기반 21개 정규 `taxonomy_l2` 단일 선택 & `component_type` 4종 선택 |
+| **7대 점수 채점** | **Stage 2a** 원시 팩트 추출 → **Stage 3b** `component_type` 확정 후 3.5개 팩트 지표 계산 *(코드 vs 기획/프롬프트 수식 분리)* | **Stage 3a:** 3.5개 정성 지표(성능/벤치마크 우위, 호환성, 미래가치/확장성, 아키텍처·문서 완성도 50%) |
+| **핵심 파일 선택** | 후보 파일 **3개 이하 소형 알짜 레포는 경로 자동 확정** | **Decision 1:** 후보 파일 4개 이상 레포에서 코드(Top-3)/프롬프트(Top-2)/기획·스펙(Top-2) 지목 |
+| **검색용 요약** | `429` 할당량 비상 고갈 시에만 `description + topics + README 첫 문단` 추출 폴백 | **Flash-Lite:** 통과 레포 및 P0 수동 레포 전체에 대해 **한/영 핵심 키워드 통합 3줄 요약 생성** (한국어 자연어 검색 Recall 보장) |
+| **중복 부품 정리** | **`동일 언어 + 동일 부품유형 + 동일 소분류 + 코사인 유사도 ≥ 임계치`** 4조건 충족 시 최고점 대표 부품 중심 `alternatives` 그룹핑 | - |
+| **누락 진단 & 자가 진화** | 수동 URL 인입 시 **0토큰 `Why Missed?` 역추적 시뮬레이션** & 월간 4대 지표(신규 토픽·과잉 차단·분류 공백·실사용 ROI) SQL 집계 | **Gemini Flash (월 1회 ~1k 토큰):** 집계된 통계 JSON 기반 월간 시스템 보강 제안 리포트 생성 |
+
+---
+
+## 2.6 모듈화 및 모듈별 성능 평가(Eval Harness) 전략
+
+핵심 알고리즘 품질과 지연시간을 코드 수정 전후로 정량 비교할 수 있도록, 프로덕션 런타임(`1GB RAM VPS`)과 분리된 독립 평가 하네스(`eval/` + `gmp eval`)를 운영한다.
+
+| 평가 모듈 (`--module`) | 핵심 검증 대상 | 주요 측정 지표 |
+| :--- | :--- | :--- |
+| **`preprocessor`** | README 다이어트, Awesome 필터, 트리 압축 | 토큰 압축률(`≥60%`), 키워드 보존율(`≥95%`), 오탐률(`0%`), `ms/repo` |
+| **`scorer`** | `fact_scorer` + `decision_scorer` + `rubric_blender` + 폴백 | 코드 vs 비코드 편향, Tier 간 Spearman $\rho$ (`≥0.85`), `is_valuable` Precision/Recall |
+| **`search` / `dedup`** | `unicode61` vs `trigram`, 선형합 vs RRF, 중복 임계치 스윕 | 한/영 Golden Query Recall@5·MRR·nDCG@5, P95 지연(`<10ms`), 오묶음률 |
+| **`slicer`** | 다중 언어(>500줄) 스마트 슬라이싱 & 캐시 | 토큰 압축률(`≥50%`), 핵심 심볼·프롬프트 보존율(`100%`), `ms/file` |
+
+---
+
+## 3. 문서 구성 및 상세 명세서 체계 (`docs/`)
+
+본 프로젝트의 상세 설계는 역할과 파이프라인 단계에 따라 아래 4개의 명세서로 분할 관리된다.
+
+1. **[01_수집_및_전처리_명세서.md](file:///D:/project/git-my-parts/docs/01_%EC%88%98%EC%A7%91_%EB%B0%8F_%EC%A0%84%EC%B2%98%EB%A6%AC_%EB%AA%85%EC%84%B8%EC%84%9C.md)**
+   - 언어 제한 없는 3-Track 수집 기준(Quality Gate), Git Trees API 기반 ≤250개 경로 압축 알고리즘, 의존성 무게 정적 계산, README 다이어트 규칙.
+2. **[02_AI_판단_채점_및_폴백_설계서.md](file:///D:/project/git-my-parts/docs/02_AI_%ED%8C%90%EB%8B%A8_%EC%B1%84%EC%A0%90_%EB%B0%8F_%ED%8F%B4%EB%B0%B1_%EC%84%A4%EA%B3%84%EC%84%9C.md)**
+   - 고정 2단계 분류 체계(5대 L1), `Gemini Decision 1` 병렬 질문 및 7대 평가 루브릭, 선별적 3줄 요약, 100% 무료 Google AI Studio 전용 4단계 폴백 및 자가 복구(Self-Healing) 설계.
+3. **[03_저장소_및_하이브리드_검색_명세서.md](file:///D:/project/git-my-parts/docs/03_%EC%A0%80%EC%9E%A5%EC%86%8C_%EB%B0%8F_%ED%95%98%EC%9D%B4%EB%B8%8C%EB%A6%AC%EB%93%9C_%EA%B2%80%EC%83%89_%EB%AA%85%EC%84%B8%EC%84%9C.md)**
+   - 부품(Parts) 중심 SQLite DDL 스키마, 저자원(1GB RAM 서버 호환) 하이브리드 검색(`FTS5` 키워드 + 벡터 유사도 + 7대 루브릭 목적별 동적 리랭킹) 수식, 기존 `github_trend_vault` 시드 마이그레이션 규격.
+4. **[04_MCP_서버_및_코드_추출_아키텍처.md](file:///D:/project/git-my-parts/docs/04_MCP_%EC%84%9C%EB%B2%84_%EB%B0%8F_%EC%BD%94%EB%93%9C_%EC%B6%94%EC%B6%9C_%EC%95%84%ED%82%A4%ED%85%8D%EC%B2%98.md)**
+   - 수집/채점 데몬과 MCP 서버의 런타임 분리 구조, `FastMCP` 기반 3대 툴 인터페이스, 대용량 코드 컨텍스트 폭발을 방지하는 스마트 코드 슬라이싱(AST/심볼 추출) 및 로컬 캐싱, 아키텍처 의사결정 기록(ADR).
+
+---
+
+## 4. 추천 기술 스택 (경량·고성능 중심)
+
+*   **언어 및 패키지 관리:** Python 3.11+, `uv`
+*   **HTTP & 비동기 파이프라인:** `httpx` (Async HTTP), `APScheduler` (또는 시스템 Cron)
+*   **AI / LLM 엔진:**
+    *   판단/채점/파일선택: `Gemini Decision 1` (메인 logprobs 루브릭 채점), `Gemini Flash-Lite` / `Gemini Flash` (무료 폴백 체인)
+    *   텍스트 요약 및 임베딩: `Gemini Flash-Lite`, `gemini-embedding-001`
+*   **데이터베이스 & 검색 엔진:**
+    *   **SQLite3 (WAL 모드) + SQLite `FTS5` (BM25 키워드 검색) + `sqlite-vec` (또는 경량 NumPy/FAISS 코사인 유사도)**
+    *   외부 무거운 DB 데몬 없이 단일 파일/저메모리(100MB 이하)로 메타데이터 필터링, 키워드 검색, 벡터 의미 검색을 통합 수행.
+*   **IDE 연동:** **FastMCP (Python MCP SDK)** → Cursor / Claude Code / Antigravity 연결
+*   **수동 인입 & 알림 인터페이스:** FastAPI 경량 엔드포인트 및 Telegram Bot API (`python-telegram-bot`)
+
+---
+
+## 5. 단계별 개발 로드맵 (MVP 4주 + Phase 4 확장)
+
+### Phase 1 (1~2주차, MVP): 0토큰 전처리 및 Stage 2a/3a/3b 채점 파이프라인 구축
+*   프로젝트 초기 세팅(`pyproject.toml`, SQLite 스키마 초기화) 및 GitHub API 연동 (`Git Trees API` ≤250개 압축기, README 다이어트, 의존성 무게 파서 구현).
+*   `Gemini Decision 1` 정성 채점(`decision_scorer`), `component_type` 확정 후 유형별 Python 팩트 채점(`fact_scorer`, `rubric_blender`), 4단계 무료 할당량 폴백 체인 구현.
+*   통과 및 P0 레포 대상 `Flash-Lite` 3줄 요약 및 임베딩 저장, `gmp eval --module preprocessor/scorer` 검증 완료.
+
+### Phase 2 (3주차, MVP): 하이브리드 검색 엔진 및 로컬 `stdio` MCP 서버 구현
+*   SQLite 메타데이터 필터 + `FTS5` 키워드 + 벡터 유사도 + 7대 루브릭 동적 가중치 리랭킹(`hybrid_search`) 및 4조건 중복 그룹핑(`dedup_grouper`) 구현.
+*   `FastMCP` 기반 `git-my-parts-mcp` 로컬 `stdio` 서버 구축 (`search_parts`, `fetch_part_code`, `add_manual_repo`).
+*   GitHub Raw 실시간 지연 추출기 및 다중 언어 스마트 슬라이서(`slicer`) 구현, `gmp eval --module search/dedup/slicer` 검증 후 IDE 연결 테스트.
+
+### Phase 3 (4주차, MVP 완성): 3-Track 수집 자동화 및 무중단 자가 복구 고도화
+*   Track 1(트렌드), Track 2(Evergreen 명작 및 Awesome 리스트 파서), Track 3(수동 URL P0 큐 & 기존 `github_trend_vault` 시드 데이터 일괄 이관) 완비.
+*   일일 할당량 20% P0 예약제 및 여유 할당량 기반 `is_provisional = True` 항목 자동 재채점(Self-Healing) 스케줄러 완성 및 실제 데이터 E2E 실측 검증.
+
+### Phase 4 (Post-MVP 확장): 알림/원격 인터페이스 및 월간 자가 진화 자동화
+*   Telegram Bot 연동(`/why`, 인라인 승인 버튼) 및 FastAPI 경량 수동 인입 엔드포인트 구축.
+*   월간 Self-Audit 4대 지표 SQL 집계 및 `Gemini Flash` 보강 제안 리포트 자동 발송 (`system_config`/`dynamic_keywords` 동적 반영).
+*   원격 MCP(`SSE / Streamable HTTP` + Bearer 토큰 인증 또는 VPN 바인딩) 활성화.

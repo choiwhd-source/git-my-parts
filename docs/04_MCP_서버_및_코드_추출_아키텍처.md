@@ -1,0 +1,186 @@
+# 04. 개인용 MCP 서버 및 스마트 코드 추출 아키텍처
+
+## 1. 아키텍처 의사결정 기록 (ADR: 왜 별도 프로젝트와 런타임 분리인가?)
+
+### 1.1 기존 `github_trend_vault`로부터의 완전 분리 배경
+- **패러다임 전환:** 기존 프로젝트는 사람이 텔레그램/웹에서 수동으로 `[저장]`을 눌러야만 심층 분석이 돌아가고 긴 마크다운 보고서를 Git에 커밋하는 **'수동 큐레이션 위키'**였다. 반면 `git-my-parts`는 사람의 개입 없이 100% 무인 파이프라인으로 부품 카탈로그를 구축하고, 코딩 중 IDE의 AI가 MCP로 즉시 부품을 검색·조립하는 **'자율형 부품 검색 엔진'**이다.
+- **저장소 순수성 유지:** 수집된 데이터(마크다운 수백 개)와 소스코드가 한 Git 저장소에 뒤섞이던 기존 구조를 탈피하여, `git-my-parts`는 순수 소프트웨어 엔진으로 관리한다.
+
+### 1.2 런타임 분리 원칙 (Background Scorer vs Low-Latency MCP Server)
+- **수집·채점 데몬 (`gmp-daemon`):** 스케줄러 기반으로 동작하며 GitHub API 호출, 전처리, Gemini 채점, 폴백 및 Self-Healing을 수행한다.
+- **개인용 MCP 서버 (`gmp-mcp`):** Cursor, Claude Code, Antigravity 등 IDE가 호출하는 프로세스로, 크롤링이나 배치 작업에 의해 이벤트 루프가 절대 블로킹되지 않도록 독립 진입점으로 구동된다. `search_parts`는 읽기 전용으로 **0.5초 이내**에 응답하며, `fetch_part_code`(`use_count` 갱신) 및 `add_manual_repo`(오답노트·카탈로그·할당량 쓰기) 시에는 SQLite WAL + `PRAGMA busy_timeout = 5000` + `BEGIN IMMEDIATE` 트랜잭션을 적용해 `gmp-daemon`과의 동시 쓰기 충돌(`SQLITE_BUSY`)을 원천 차단한다.
+
+---
+
+## 2. 개인용 MCP 서버 (`FastMCP`) 툴 상세 규격
+
+Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE / Streamable HTTP`) 모드를 지원한다. 원격 모드로 노출할 경우 반드시 **Bearer 토큰 인증 필수(또는 로컬호스트/Tailscale·SSH 터널 바인딩 전용)**로 제한하여 무단 접근을 차단한다.
+
+### 2.1 Tool 1: `search_parts` (카탈로그 하이브리드 부품 탐색)
+코딩이나 기획·설계 중 필요한 기능, 스펙 템플릿, 워크플로우, 해결하려는 문제를 자연어로 입력하면 최적의 부품 후보와 핵심 파일 경로를 반환한다.
+
+- **Parameters:**
+  - `query` (`str`, 필수): 찾고자 하는 부품의 기능, 해결할 문제, 기획/설계 템플릿 키워드 (예: `"GPU 없이 빠른 PDF 표 마크다운 추출 파서"`, `"실무 프로젝트용 PRD 및 스펙 주도 개발(SDD) 기획 템플릿"`)
+  - `component_type` (`str | None`, 선택): `'Code_Tool'` | `'MCP_Server'` | `'Prompt_Skill'` | `'Planning_Spec_Workflow'` 중 택 1 (기획/설계 템플릿이나 AI 코딩 워크플로우만 찾을 때 `'Planning_Spec_Workflow'` 지정)
+  - `taxonomy_l1` (`str | None`, 선택): `Local_LLM`, `AI_Coding_Dev`, `Agent_MCP_Skill`, `UI_Game_Creative`, `Data_RAG_Utility` 중 택 1
+  - `taxonomy_l2` (`str | None`, 선택): 21개 정규 소분류 코드 중 택 1 (예: `"ai_coding_dev.planning_spec_sdd"`)
+  - `language` (`str | None`, 선택): 특정 프로그래밍 언어 필터 (예: `"Python"`, `"TypeScript"`, `"Markdown"`)
+  - `sort_preference` (`str`, 기본값 `"balanced"`): `"balanced"` | `"lightweight"` | `"performance"` | `"cutting_edge"` | `"production"`
+  - `max_dep_weight` (`int`, 기본값 `5`): 허용할 최대 의존성 무게 (1~5). 가벼운 순수 코드나 기획 템플릿만 원할 때 `2` 이하로 지정.
+  - `only_mcp` (`bool`, 기본값 `False`): MCP 공식 지원 부품만 필터링 여부
+  - `only_prompts` (`bool`, 기본값 `False`): 재사용 가능한 시스템 프롬프트/룰셋 포함 부품만 필터링 여부
+  - `limit` (`int`, 기본값 `3`, 최대 `10`): 반환할 후보 개수
+- **Return Schema (JSON):**
+  ```json
+  {
+    "matches": [
+      {
+        "repo_id": "owner/repo-name",
+        "url": "https://github.com/owner/repo-name",
+        "component_type": "Planning_Spec_Workflow",
+        "taxonomy_l1": "AI_Coding_Dev",
+        "taxonomy_l2": "ai_coding_dev.planning_spec_sdd",
+        "taxonomy_label": "AI_Coding_Dev > 기획·설계·스펙 주도 개발 (PRD/SDD/Architecture)",
+        "one_line_pitch": "AI 코딩 에이전트를 위한 PRD 생성, 아키텍처 설계(ADR) 및 단계별 TDD 태스크 분해 워크플로우 템플릿",
+        "problem_solved": "개발자가 초기 기획과 설계를 구조화하지 못해 AI 코딩 품질이 흔들릴 때 표준 스펙 문서와 룰셋으로 일관된 설계를 유도.",
+        "key_features": ["PRD template", "spec-driven development", "CLAUDE.md rules", "ADR workflow"],
+        "main_language": "Markdown",
+        "dependency_weight": 1,
+        "dependency_summary": "0 packages (Pure Spec/Prompt/Workflow).",
+        "scores": {
+          "final_rank_score": 0.93,
+          "total_rubric": 4.55,
+          "quality": 4.70,
+          "performance": 4.20,
+          "trend": 4.40,
+          "compatibility": 4.80,
+          "maintenance": 4.50,
+          "lightness": 5.00,
+          "future_value": 4.65
+        },
+        "core_code_paths": [],
+        "core_prompt_paths": ["prompts/architect_interview.md"],
+        "core_spec_paths": ["templates/PRD_TEMPLATE.md", ".claude/CLAUDE.md"],
+        "alternatives": [
+          {"repo_id": "owner/alt-spec-kit", "total_score": 4.12}
+        ]
+      }
+    ]
+  }
+  ```
+
+---
+
+### 2.2 Tool 2: `fetch_part_code` (실시간 지연 추출 및 스마트 컨텍스트 슬라이싱)
+`search_parts` 결과에서 개발자(또는 IDE의 AI)가 선택한 후보의 `core_code_paths` / `core_prompt_paths` / `core_spec_paths`를 GitHub Raw API로 실시간 다운로드하여 반환한다.
+
+- **Parameters:**
+  - `repo_id` (`str`, 필수): `'owner/repo-name'`
+  - `file_paths` (`list[str] | None`, 선택): 추출할 파일 경로 목록. 생략 시 DB에 저장된 `core_code_paths` + `core_prompt_paths` + `core_spec_paths` 전체를 자동 선택.
+  - `mode` (`str`, 기본값 `"smart"`):
+    - `"smart"`: **기획/설계 템플릿·AI 룰셋·프롬프트 파일(`.md`, `.mdc`, `.cursorrules`, `.txt`, `.yaml`)과 500줄 이하 코드 파일은 손실 없이 전문(Full Text) 반환.** 500줄 초과 대형 코드 파일만 `extractor/slicer.py`의 언어별 전략으로 슬라이싱한다:
+      - **Python (`.py`):** 표준 라이브러리 `ast` 기반 정밀 슬라이싱(모듈 독스트링 + imports + 상수/프롬프트 문자열 변수 전문 + 클래스/함수 시그니처 및 핵심 메서드 본문).
+      - **비-Python (`.ts`, `.js`, `.c`, `.cpp`, `.h`, `.go`, `.rs`):** 1GB RAM 경량 원칙에 따라 외부 네이티브 파서 없이 정규식·중괄호/들여쓰기 기반 경량 심볼·시그니처 슬라이서를 적용한다.
+    - `"full"`: 줄 수 제한 없이 원본 전체 반환 (최대 안전 상한 100KB/파일).
+    - `"outline"`: 문서의 마크다운 헤더 목차(`#`, `##`, `###`) 또는 코드의 함수/클래스 시그니처와 독스트링 구조만 빠르게 확인.
+- **실패 복구, 보안, 캐싱 및 실사용(ROI) 트래킹 전략:**
+  1. **커밋 SHA 폴백:** 기본 브랜치(`HEAD`)에서 파일 경로가 이동·삭제되어 `404 Not Found`가 발생할 경우, DB에 기록된 분석 시점의 `last_commit_sha` 기준으로 Raw URL(`https://raw.githubusercontent.com/{repo_id}/{last_commit_sha}/{path}`)을 재요청하여 **100% 추출 성공률**을 보장한다.
+  2. **경로 순회(Path Traversal) 방어:** `file_paths` 입력 및 로컬 캐시 저장 시 `..`, 절대 경로, null 바이트를 거부하고 `Path.resolve()` 결과가 캐시 루트(`.cache/raw_files/`) 하위인지 검증한다.
+  3. **로컬 디스크 LRU 캐시:** 한 번 가져온 파일은 로컬 `.cache/raw_files/{repo_id}/{sha}/`에 캐싱(최대 용량 200MB 상한, LRU 정리)하여 동일 부품 재조회 시 네트워크 대기 시간 **0초**로 응답한다.
+  4. **실사용 카운트(`use_count`) 자동 기록:** 단순 검색 목록 노출(`search_parts`)과 구분하여, 실제로 코드나 기획 템플릿을 꺼내 간 `fetch_part_code` 호출 시점에만 `parts_catalog`의 `use_count = use_count + 1` 및 `last_used_at = CURRENT_TIMESTAMP`를 갱신한다. 이 데이터는 월간 자가 진단(Self-Audit)에서 내가 실제로 선호하는 부품의 루브릭 가중치를 역산하는 핵심 지표로 활용된다.
+
+---
+
+### 2.3 Tool 3: `add_manual_repo` (0토큰 `Why Missed?` 누락 원인 자동 진단 + 즉시 P0 등록 통합)
+개발이나 SNS(X, 레딧, 스레드 등) 탐색 도중 발견한 유용한 GitHub 레포지토리를 에디터를 벗어나지 않고 즉시 등록하는 툴이다. 불필요하게 진단 툴과 등록 툴을 쪼개지 않고, **수동 URL을 넣는 즉시 "왜 기존 파이프라인에서 이 레포를 놓쳤는가?"를 0토큰으로 먼저 진단해 오답노트(`missed_viral_logs`)에 기록한 뒤 P0 즉시 분석까지 원스톱으로 수행**한다.
+
+- **Parameters:**
+  - `url` (`str`, 필수): GitHub 레포지토리 URL (예: `"https://github.com/owner/viral-repo"`)
+  - `analyze_now` (`bool`, 기본값 `True`): `True`일 경우 P0 예약 할당량을 사용해 즉시 정적 분석 및 채점을 수행하고 진단 결과와 채점 카탈로그를 한 번에 반환.
+- **원스톱 실행 흐름 및 반환 예시 (Return Schema):**
+  1. **0토큰 `Why Missed?` 역추적 진단:**
+     - DB에 `SKIPPED`로 존재하면 당시 `drop_stage`와 `drop_reason`(예: `is_valuable_prob(0.61) < 0.70`)을 추출.
+     - DB에 아예 없으면 GitHub API 메타데이터(`stars`, `created_at`, `topics`)를 현재 Track 1/2 기준과 대조하여 `KEYWORD_BLIND_SPOT`(신규 토픽 미등록), `STAR_VELOCITY_SHORTFALL`(초기 스타 미달), `RECENT_VIRAL_TIMING`(직전 배치 이후 급상승) 중 원인을 정확히 판별하고 `missed_viral_logs`에 자동 기록.
+  2. **P0 즉시 분석 및 강제 복구:** 해당 레포를 즉시 분석(또는 `SKIPPED → ANALYZED` 승격)하여 카탈로그에 등록.
+  ```json
+  {
+    "repo_id": "owner/viral-repo",
+    "status": "ANALYZED",
+    "why_missed_diagnosis": {
+      "miss_category": "KEYWORD_BLIND_SPOT",
+      "explanation": "스타(640개)와 최근 커밋 기준은 충족했으나, 기존 수집 키워드에 없는 신규 토픽 ['context-engineering', 'a2a']만 달려 있어 Track 1 검색에서 누락되었습니다.",
+      "suggested_new_keywords": ["context-engineering", "a2a"],
+      "logged_to_missed_viral_logs": true
+    },
+    "catalog_summary": {
+      "component_type": "Planning_Spec_Workflow",
+      "taxonomy_l1": "AI_Coding_Dev",
+      "taxonomy_l2": "ai_coding_dev.planning_spec_sdd",
+      "total_score": 4.48,
+      "core_spec_paths": ["specs/CONTEXT_BLUEPRINT.md", ".claude/CLAUDE.md"]
+    }
+  }
+  ```
+
+---
+
+## 3. 추출·슬라이싱 모듈화 및 성능 평가(Benchmark) 규격
+
+네트워크 추출·캐싱(`extractor/code_fetcher.py`)과 순수 코드/문서 슬라이싱(`extractor/slicer.py`)을 분리하여 언어별 슬라이싱 품질을 독립 검증한다.
+
+- **성능 평가 명령 및 기준 (`gmp eval --module slicer`):**
+  - **평가 데이터셋:** Python, TypeScript, C/C++, Markdown(>500줄 대형 파일 포함) 샘플 세트.
+  - **핵심 평가 지표:**
+    1. 500줄 초과 코드 파일의 토큰 압축률 (목표: `>= 50%`)
+    2. 핵심 클래스/함수 시그니처 및 프롬프트 상수 문자열 보존율 (목표: `100%`)
+    3. 문서/룰셋(`.md`, `.cursorrules`, `.yaml`) 무손실 전문 보존 확인
+    4. 파일당 슬라이싱 CPU 지연시간(`ms/file`) 및 로컬 LRU 캐시 히트 응답시간
+
+---
+
+## 4. 권장 프로젝트 디렉터리 구조 (`git-my-parts`)
+
+```plaintext
+git-my-parts/
+├── GEMINI.md                       # [Project-Local] 프로젝트 개발 규칙 및 아키텍처 원칙
+├── pyproject.toml                  # uv 패키지 및 의존성 정의
+├── .env.example                    # GITHUB_TOKEN, GEMINI_API_KEY 등 환경변수 템플릿
+├── docs/                           # Living SDD 상세 사양서
+│   ├── 00_MASTER_PLAN.md           # 전체 마스터 기획서
+│   ├── 01_수집_및_전처리_명세서.md     # 3-Track 수집 & 0토큰 Git Trees 전처리 사양
+│   ├── 02_AI_판단_채점_및_폴백_설계서.md # Decision 1 7대 루브릭 & 4단계 무료 폴백 사양
+│   ├── 03_저장소_및_하이브리드_검색_명세서.md # SQLite + FTS5 + Vector + 동적 루브릭 리랭킹 사양
+│   └── 04_MCP_서버_및_코드_추출_아키텍처.md # FastMCP 3대 툴 & 스마트 지연 추출 아키텍처
+├── src/
+│   └── git_my_parts/
+│       ├── __init__.py
+│       ├── config.py               # Pydantic Settings 환경 설정
+│       ├── models.py               # 불변 도메인 모델 (Pydantic / Frozen Dataclass)
+│       ├── storage/                # SQLite 카탈로그, FTS5, 벡터 검색, 중복 그룹핑 및 할당량 관리
+│       │   ├── db.py
+│       │   ├── schema.sql
+│       │   ├── hybrid_search.py    # KeywordRetriever / VectorRetriever / ScoreFusionStrategy / RubricReranker
+│       │   └── dedup_grouper.py    # 4조건 중복 그룹핑 및 2-hop 체인 방지
+│       ├── collector/              # Track 1(Trend), Track 2(Evergreen/Awesome), Track 3(Manual/Seed)
+│       │   ├── trending.py
+│       │   ├── evergreen.py
+│       │   ├── preprocessor.py     # 0토큰 전처리 및 Stage 2a 원시 정적 팩트 추출
+│       │   └── diagnostics.py      # 0토큰 Why Missed? 누락 원인 역추적 진단기
+│       ├── scorer/                 # AI 판단·채점 및 무료 할당량 폴백 엔진
+│       │   ├── fact_scorer.py      # Stage 3b 유형별 3.5개 팩트 루브릭 수식 계산
+│       │   ├── decision_scorer.py  # Stage 3a Gemini Decision 1 정성 평가 & 핵심 파일 선택
+│       │   ├── rubric_blender.py   # AI 정성(3.5) + Python 팩트(3.5) 7대 루브릭 결합
+│       │   ├── summarizer.py       # 통과본 한/영 3줄 요약 및 임베딩 생성
+│       │   ├── fallback_chain.py   # Tier 1~4 폴백 라우터 & Self-Healing 워커
+│       │   └── self_audit.py       # 월간 4대 지표 SQL 집계 및 보강 리포트 (Phase 4)
+│       ├── extractor/              # GitHub Raw 지연 추출, SHA 폴백, 다중 언어 슬라이싱, LRU 캐시
+│       │   ├── code_fetcher.py
+│       │   └── slicer.py
+│       ├── mcp_server/             # FastMCP 기반 IDE 연동 서버 (gmp-mcp)
+│       │   └── server.py
+│       └── cli.py                  # CLI 진입점 (gmp crawl, gmp score, gmp search, gmp mcp, gmp eval)
+├── eval/                           # 모듈별 독립 성능 평가(Benchmark) 하네스 및 Golden Dataset
+│   ├── runner.py
+│   └── datasets/
+└── tests/                          # TDD 단위 및 통합 테스트 스위트
+```
