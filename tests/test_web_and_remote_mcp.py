@@ -231,9 +231,11 @@ def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_pa
 
     class FakeAnalyzer:
         def __init__(self) -> None:
+            self.analyzed: list[str] = []
             self.resummarized: list[str] = []
 
         async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            self.analyzed.append(repo_id)
             rec = PartRecord(
                 repo_id=repo_id,
                 url=url,
@@ -265,10 +267,12 @@ def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_pa
         bad_login = client.post("/login", data={"token": "한글토큰"})
         assert bad_login.status_code == 401
 
-        # 2. Dashboard and detail show Korean SKIPPED diagnosis + 7-rubric table
+        # 2. Dashboard and detail show Korean SKIPPED diagnosis + 7-rubric table + bfcache reset
         dash = client.get("/", headers=headers)
         assert dash.status_code == 200
         assert "AI 실무 가치 미달 (34% &lt; 70%)" in dash.text
+        assert "pageshow" in dash.text
+        assert 'autocomplete="off"' in dash.text
 
         detail = client.get("/parts/ruvnet/ruflo", headers=headers)
         assert detail.status_code == 200
@@ -291,7 +295,7 @@ def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_pa
         assert rescued_part.one_line_pitch == "Rescued pitch"
         assert analyzer.resummarized == ["ruvnet/ruflo"]
 
-        # 4. Manual URL submission redirects directly to detail page (and invalid URL to error)
+        # 4. Manual URL submission distinguishes new vs already-ANALYZED vs SKIPPED reanalyze
         manual_ok = client.post(
             "/manual",
             headers=headers,
@@ -299,7 +303,36 @@ def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_pa
             follow_redirects=False,
         )
         assert manual_ok.status_code == 303
-        assert manual_ok.headers["location"] == "/parts/affaan-m/ECC?notice=manual_done"
+        assert manual_ok.headers["location"] == "/parts/affaan-m/ECC?notice=manual_new"
+        assert analyzer.analyzed == ["affaan-m/ECC"]
+
+        manual_dup = client.post(
+            "/manual",
+            headers=headers,
+            data={"url": "https://github.com/affaan-m/ECC/tree/main", "analyze_now": "1"},
+            follow_redirects=False,
+        )
+        assert manual_dup.status_code == 303
+        assert manual_dup.headers["location"] == "/parts/affaan-m/ECC?notice=manual_exists"
+        assert analyzer.analyzed == ["affaan-m/ECC"]  # skipped duplicate AI call
+
+        db.upsert_part(
+            PartRecord(
+                repo_id="o/old-skip",
+                url="https://github.com/o/old-skip",
+                status="SKIPPED",
+                drop_reason="below_min_stars",
+            )
+        )
+        manual_reanalyze = client.post(
+            "/manual",
+            headers=headers,
+            data={"url": "https://github.com/o/old-skip", "analyze_now": "1"},
+            follow_redirects=False,
+        )
+        assert manual_reanalyze.status_code == 303
+        assert manual_reanalyze.headers["location"] == "/parts/o/old-skip?notice=manual_reanalyzed"
+        assert analyzer.analyzed == ["affaan-m/ECC", "o/old-skip"]
 
         manual_bad = client.post(
             "/manual",

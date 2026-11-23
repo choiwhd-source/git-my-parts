@@ -17,9 +17,9 @@
 {% endif %}
 
 <div class="panel">
-  <form method="post" action="/manual" class="inline" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='분석 중... (10~20초 소요)';">
+  <form id="manual-form" method="post" action="/manual" class="inline" autocomplete="off" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='분석 중... (10~20초 소요)';">
     <strong>수동 URL P0 등록:</strong>
-    <input name="url" placeholder="https://github.com/owner/repo" style="min-width:320px;flex:1;" required />
+    <input name="url" autocomplete="off" placeholder="https://github.com/owner/repo" style="min-width:320px;flex:1;" required />
     <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> 즉시 분석</label>
     <button type="submit">등록 / 진단</button>
   </form>
@@ -112,4 +112,16 @@
     </tbody>
   </table>
 </div>
+<script>
+window.addEventListener("pageshow", function () {
+  var form = document.getElementById("manual-form");
+  if (!form) return;
+  form.reset();
+  var btn = form.querySelector("button[type=submit]");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "등록 / 진단";
+  }
+});
+</script>
 {% endblock %}

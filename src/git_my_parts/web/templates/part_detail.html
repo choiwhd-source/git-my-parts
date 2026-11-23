@@ -1,9 +1,17 @@
 {% extends "base.html" %}
 {% block title %}{{ part.repo_id }} - 편집{% endblock %}
 {% block content %}
-{% if notice == "manual_done" %}
+{% if notice == "manual_new" or notice == "manual_done" %}
 <div class="panel" style="border-color:var(--ok);color:var(--ok);">
-  <strong>수동 URL 등록 및 진단이 완료되었습니다.</strong> 아래에서 분석 결과를 바로 확인하세요.
+  <strong>신규 저장소로 등록 및 분석을 완료했습니다.</strong> 아래에서 분석 결과를 바로 확인하세요.
+</div>
+{% elif notice == "manual_exists" %}
+<div class="panel" style="border-color:var(--accent);color:var(--accent);">
+  <strong>이미 카탈로그에 등록된 저장소입니다.</strong> 중복 AI 재분석을 건너뛰고 기존 항목으로 이동했습니다.
+</div>
+{% elif notice == "manual_reanalyzed" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>기존에 등록되어 있던 저장소를 수동으로 재분석하여 갱신했습니다.</strong>
 </div>
 {% elif notice == "rescued" %}
 <div class="panel" style="border-color:var(--ok);color:var(--ok);">
@@ -23,7 +31,7 @@
       <strong style="margin-left:8px;">{{ drop_info.summary }}</strong>
       <span style="color:var(--muted);font-size:0.82rem;margin-left:8px;">({{ drop_info.raw_reason }})</span>
     </div>
-    <form method="post" action="/parts/{{ part.repo_id }}/rescue" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='구제 및 요약 생성 중...';">
+    <form id="rescue-form" method="post" action="/parts/{{ part.repo_id }}/rescue" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='구제 및 요약 생성 중...';">
       <button type="submit">수동 구제 + AI 요약 생성</button>
     </form>
   </div>
@@ -206,4 +214,15 @@
     </tbody>
   </table>
 </div>
+<script>
+window.addEventListener("pageshow", function () {
+  var form = document.getElementById("rescue-form");
+  if (!form) return;
+  var btn = form.querySelector("button[type=submit]");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "수동 구제 + AI 요약 생성";
+  }
+});
+</script>
 {% endblock %}

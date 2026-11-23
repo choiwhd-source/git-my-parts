@@ -192,17 +192,40 @@ class PartsMcpService:
         """Run zero-token Why-Missed diagnosis and register/analyze a P0 repository."""
         repo_id = parse_github_repo_id(url)
         existing = self.db.get_part(repo_id)
+        already_existed = existing is not None
+        previous_status = existing.status if existing is not None else None
+
         meta: RepoMetadataSnapshot | None = None
         if (existing is None or existing.status != "SKIPPED") and self.metadata_fetcher:
             meta = await self.metadata_fetcher.fetch_metadata(repo_id)
 
         diagnosis = diagnose_why_missed(self.db, url, metadata=meta)
 
+        if existing is not None and existing.status == "ANALYZED":
+            return {
+                "repo_id": repo_id,
+                "status": existing.status,
+                "already_existed": True,
+                "previous_status": previous_status,
+                "why_missed_diagnosis": diagnosis.model_dump(),
+                "catalog_summary": {
+                    "component_type": existing.component_type,
+                    "taxonomy_l1": existing.taxonomy_l1,
+                    "taxonomy_l2": existing.taxonomy_l2,
+                    "total_score": existing.scores.total_score,
+                    "core_code_paths": existing.core_code_paths,
+                    "core_prompt_paths": existing.core_prompt_paths,
+                    "core_spec_paths": existing.core_spec_paths,
+                },
+            }
+
         if analyze_now and self.manual_analyzer is not None:
             analyzed = await self.manual_analyzer.analyze(repo_id, f"https://github.com/{repo_id}")
             return {
                 "repo_id": repo_id,
                 "status": analyzed.status,
+                "already_existed": already_existed,
+                "previous_status": previous_status,
                 "why_missed_diagnosis": diagnosis.model_dump(),
                 "catalog_summary": {
                     "component_type": analyzed.component_type,
@@ -226,6 +249,8 @@ class PartsMcpService:
         return {
             "repo_id": repo_id,
             "status": "PENDING",
+            "already_existed": already_existed,
+            "previous_status": previous_status,
             "why_missed_diagnosis": diagnosis.model_dump(),
             "catalog_summary": None,
         }

@@ -306,8 +306,14 @@ def create_web_app(
             )
         except ValueError as exc:
             return RedirectResponse(url=f"/?error={quote(str(exc))}", status_code=303)
+        if result.get("already_existed") and result.get("previous_status") == "ANALYZED":
+            notice = "manual_exists"
+        elif result.get("already_existed"):
+            notice = "manual_reanalyzed"
+        else:
+            notice = "manual_new"
         return RedirectResponse(
-            url=f"/parts/{result['repo_id']}?notice=manual_done",
+            url=f"/parts/{result['repo_id']}?notice={notice}",
             status_code=303,
         )
 
