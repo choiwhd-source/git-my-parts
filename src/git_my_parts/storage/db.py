@@ -23,10 +23,13 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 _SORT_ORDER_SQL: dict[str, str] = {
     "score": "total_score DESC, stars DESC",
+    "score_asc": "total_score ASC, stars ASC",
     "recent": "updated_at DESC, created_at DESC",
     "stars": "stars DESC, total_score DESC",
+    "stars_asc": "stars ASC, total_score ASC",
     "usage": "COALESCE(user_rating, 0) DESC, use_count DESC, total_score DESC",
     "name": "LOWER(repo_id) ASC",
+    "name_desc": "LOWER(repo_id) DESC",
 }
 
 

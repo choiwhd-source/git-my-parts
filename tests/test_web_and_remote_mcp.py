@@ -439,19 +439,33 @@ def test_web_dashboard_sorting_and_source_filtering(tmp_path: Path) -> None:
         assert "c/evergreen-tool" in auto_only.text
         assert "b/manual-tool" not in auto_only.text
 
-        # 2. Sort by stars (50000 -> 10000 -> 1500)
+        # 2. Sort by stars (50000 -> 10000 -> 1500) and stars_asc (1500 -> 10000 -> 50000)
         by_stars = client.get("/?sort=stars", headers=headers).text
+        assert 'onchange="this.form.submit()"' in by_stars
+        assert "setSort(" in by_stars
         assert by_stars.index("a/trend-tool") < by_stars.index("c/evergreen-tool")
         assert by_stars.index("c/evergreen-tool") < by_stars.index("b/manual-tool")
 
-        # 3. Sort by usage / user_rating (b/manual-tool has 5.0★ + 3 uses)
+        by_stars_asc = client.get("/?sort=stars_asc", headers=headers).text
+        assert by_stars_asc.index("b/manual-tool") < by_stars_asc.index("c/evergreen-tool")
+        assert by_stars_asc.index("c/evergreen-tool") < by_stars_asc.index("a/trend-tool")
+
+        # 3. Sort by usage / user_rating (b/manual-tool has 5.0★ + 3 uses) and score_asc
         by_usage = client.get("/?sort=usage", headers=headers).text
         assert by_usage.index("b/manual-tool") < by_usage.index("a/trend-tool")
 
-        # 4. Sort by name (a -> b -> c)
+        by_score_asc = client.get("/?sort=score_asc", headers=headers).text
+        assert by_score_asc.index("c/evergreen-tool") < by_score_asc.index("b/manual-tool")
+        assert by_score_asc.index("b/manual-tool") < by_score_asc.index("a/trend-tool")
+
+        # 4. Sort by name (a -> b -> c) and name_desc (c -> b -> a)
         by_name = client.get("/?sort=name", headers=headers).text
         assert by_name.index("a/trend-tool") < by_name.index("b/manual-tool")
         assert by_name.index("b/manual-tool") < by_name.index("c/evergreen-tool")
+
+        by_name_desc = client.get("/?sort=name_desc", headers=headers).text
+        assert by_name_desc.index("c/evergreen-tool") < by_name_desc.index("b/manual-tool")
+        assert by_name_desc.index("b/manual-tool") < by_name_desc.index("a/trend-tool")
 
         # 5. Invalid sort falls back safely to default score order (4.5 -> 4.0 -> 3.8)
         by_invalid = client.get("/?sort=DROP_TABLE", headers=headers).text
