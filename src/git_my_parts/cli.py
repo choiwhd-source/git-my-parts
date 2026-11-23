@@ -80,6 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
     heal_parser.add_argument(
         "--provisional-limit", type=int, default=5, help="Max provisional items to upgrade"
     )
+    heal_parser.add_argument(
+        "--reembed-all",
+        action="store_true",
+        help="Re-embed all ANALYZED parts with gemini-embedding-2",
+    )
 
     serve_parser = subparsers.add_parser(
         "serve",
@@ -191,11 +196,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         worker = SelfHealingWorker(db=db, pipeline=pipeline)
         pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
         heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
+        reembedded = asyncio.run(pipeline.reembed_all_analyzed()) if args.reembed_all else 0
         print(
             json.dumps(
                 {
                     "pending": pending_stats.model_dump(),
                     "provisional_upgrade": heal_stats.model_dump(),
+                    "reembedded": reembedded,
                 },
                 indent=2,
                 ensure_ascii=False,

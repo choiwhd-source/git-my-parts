@@ -7,7 +7,11 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from git_my_parts.models import SourceTrack
-from git_my_parts.scorer.decision_scorer import QuotaExhaustedError, _is_quota_error
+from git_my_parts.scorer.decision_scorer import (
+    ALL_FREE_GENERATION_MODELS,
+    QuotaExhaustedError,
+    _is_quota_error,
+)
 
 MIN_TOTAL_SCORE_FOR_SUMMARY = 3.2
 
@@ -73,11 +77,18 @@ def zero_token_fallback_summary(
 
 
 class GeminiSummaryBackend:
-    """Flash-Lite summary backend generating actionable Korean/English search metadata."""
+    """Multi-model Flash/Flash-Lite summary backend with automatic 429/503 cascade."""
 
-    def __init__(self, client: Any, model_name: str = "gemini-3.5-flash-lite") -> None:
+    def __init__(
+        self,
+        client: Any,
+        model_name: str = "gemini-3.8-flash",
+        *,
+        fallback_models: Sequence[str] | None = ALL_FREE_GENERATION_MODELS,
+    ) -> None:
         self.client = client
         self.model_name = model_name
+        self.fallback_models = tuple(fallback_models or ())
 
     async def summarize(
         self,
@@ -87,7 +98,7 @@ class GeminiSummaryBackend:
         component_type: str = "",
         core_paths: Sequence[str] = (),
     ) -> PartSummary:
-        """Call Gemini Flash-Lite to produce structured JSON search summary."""
+        """Call Gemini Flash -> Flash-Lite chain to produce structured JSON search summary."""
         paths_text = ", ".join(core_paths[:6]) if core_paths else "(none)"
         prompt = (
             "Summarize this GitHub repository for a developer parts catalog in JSON with keys:\n"
@@ -108,23 +119,32 @@ class GeminiSummaryBackend:
             f"Core Paths: {paths_text}\n"
             f"{sandboxed_readme}"
         )
-        try:
-            response = await self.client.aio.models.generate_content(
-                model=self.model_name,
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-        except Exception as exc:
-            if _is_quota_error(exc):
-                raise QuotaExhaustedError(str(exc)) from exc
-            raise
-        data = json.loads(getattr(response, "text", "{}"))
-        return PartSummary(
-            one_line_pitch=str(data.get("one_line_pitch", "")),
-            problem_solved=str(data.get("problem_solved", "")),
-            key_features=[str(k) for k in data.get("key_features", [])][:8],
-            is_provisional=False,
-        )
+        candidates = [
+            self.model_name,
+            *(m for m in self.fallback_models if m != self.model_name),
+        ]
+        last_exc: Exception | None = None
+        for candidate in candidates:
+            try:
+                response = await self.client.aio.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                self.model_name = candidate
+                data = json.loads(getattr(response, "text", "{}"))
+                return PartSummary(
+                    one_line_pitch=str(data.get("one_line_pitch", "")),
+                    problem_solved=str(data.get("problem_solved", "")),
+                    key_features=[str(k) for k in data.get("key_features", [])][:8],
+                    is_provisional=False,
+                )
+            except Exception as exc:
+                if _is_quota_error(exc):
+                    last_exc = exc
+                    continue
+                raise
+        raise QuotaExhaustedError(str(last_exc or "All summary models exhausted"))
 
 
 class SummaryGenerator:

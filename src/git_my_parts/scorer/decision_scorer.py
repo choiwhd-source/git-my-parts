@@ -1,6 +1,7 @@
 """Stage 3a AI qualitative scorer (Gemini Decision 1 v1beta + Flash/Flash-Lite JSON fallback)."""
 
 import json
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +19,21 @@ COMPONENT_TYPE_CRITERIA: dict[ComponentType, str] = {
     ),
 }
 TAXONOMY_L2_CHOICES: tuple[str, ...] = tuple(TAXONOMY_L2_TO_L1.keys())
+
+FLASH_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+)
+FLASH_LITE_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+ALL_FREE_GENERATION_MODELS: tuple[str, ...] = (
+    *FLASH_MODEL_FALLBACK_CHAIN,
+    *FLASH_LITE_MODEL_FALLBACK_CHAIN,
+)
 
 _SCORE_CRITERIA: dict[str, list[str]] = {
     "arch_doc_quality": [
@@ -160,7 +176,10 @@ def build_decision_questions(preprocessed: PreprocessResult) -> dict[str, dict[s
 
 def _is_quota_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return "429" in msg or "resource_exhausted" in msg or "quota" in msg
+    return any(
+        tok in msg
+        for tok in ("429", "503", "resource_exhausted", "quota", "unavailable", "high demand")
+    )
 
 
 class GeminiDecisionScorer:
@@ -196,18 +215,25 @@ class GeminiDecisionScorer:
 
 
 class FallbackJsonScorer:
-    """Tier 2/3 scorer using Gemini Flash-Lite / Flash Structured JSON Output."""
+    """Tier 2/3 scorer using Gemini Flash / Flash-Lite Structured JSON Output with model chain."""
 
-    def __init__(self, client: Any, model_name: str = "gemini-3.5-flash-lite") -> None:
+    def __init__(
+        self,
+        client: Any,
+        model_name: str = "gemini-3.8-flash",
+        *,
+        fallback_models: Sequence[str] | None = None,
+    ) -> None:
         self.client = client
         self.model_name = model_name
+        self.fallback_models = tuple(fallback_models or ())
 
     async def score(
         self,
         preprocessed: PreprocessResult,
         questions: dict[str, dict[str, Any]],
     ) -> DecisionResult:
-        """Invoke generate_content with JSON schema and parse DecisionResult."""
+        """Invoke generate_content across candidate models and parse DecisionResult."""
         schema_hint = (
             '{"is_valuable_prob": 0.85, "is_standalone_component": true, '
             '"has_mcp_support": false, "has_reusable_prompts": false, '
@@ -227,18 +253,27 @@ class FallbackJsonScorer:
             f"Dependency: {preprocessed.dependency.summary}\n"
             f"{preprocessed.sandboxed_readme}"
         )
-        try:
-            response = await self.client.aio.models.generate_content(
-                model=self.model_name,
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-        except Exception as exc:
-            if _is_quota_error(exc):
-                raise QuotaExhaustedError(str(exc)) from exc
-            raise
-        data = json.loads(getattr(response, "text", "{}"))
-        return DecisionResult.model_validate(data)
+        candidates = [
+            self.model_name,
+            *(m for m in self.fallback_models if m != self.model_name),
+        ]
+        last_exc: Exception | None = None
+        for candidate in candidates:
+            try:
+                response = await self.client.aio.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                self.model_name = candidate
+                data = json.loads(getattr(response, "text", "{}"))
+                return DecisionResult.model_validate(data)
+            except Exception as exc:
+                if _is_quota_error(exc):
+                    last_exc = exc
+                    continue
+                raise
+        raise QuotaExhaustedError(str(last_exc or "All fallback models exhausted"))
 
 
 def _parse_decisions_response(

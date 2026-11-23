@@ -17,6 +17,9 @@ from git_my_parts.collector.preprocessor import (
 )
 from git_my_parts.models import PartRecord, Priority, SourceTrack
 from git_my_parts.scorer.decision_scorer import (
+    ALL_FREE_GENERATION_MODELS,
+    FLASH_LITE_MODEL_FALLBACK_CHAIN,
+    FLASH_MODEL_FALLBACK_CHAIN,
     FallbackJsonScorer,
     GeminiDecisionScorer,
 )
@@ -32,9 +35,9 @@ from git_my_parts.storage.hybrid_search import vector_to_blob
 
 
 class GeminiEmbedder:
-    """Async dense embedding generator using gemini-embedding-001."""
+    """Async dense embedding generator using gemini-embedding-2."""
 
-    def __init__(self, client: Any, model_name: str = "gemini-embedding-001") -> None:
+    def __init__(self, client: Any, model_name: str = "gemini-embedding-2") -> None:
         self.client = client
         self.model_name = model_name
 
@@ -73,11 +76,23 @@ class RepoPipeline:
         self.router = FallbackChainRouter(
             db=db,
             tier1=GeminiDecisionScorer(self.genai_client, "gemini-decision-1"),
-            tier2=FallbackJsonScorer(self.genai_client, "gemini-3.5-flash-lite"),
-            tier3=FallbackJsonScorer(self.genai_client, "gemini-3.5-flash"),
+            tier2=FallbackJsonScorer(
+                self.genai_client,
+                "gemini-3.8-flash",
+                fallback_models=FLASH_MODEL_FALLBACK_CHAIN,
+            ),
+            tier3=FallbackJsonScorer(
+                self.genai_client,
+                "gemini-3.5-flash-lite",
+                fallback_models=FLASH_LITE_MODEL_FALLBACK_CHAIN,
+            ),
         )
         self.summarizer = SummaryGenerator(
-            backend=GeminiSummaryBackend(self.genai_client, "gemini-3.5-flash-lite")
+            backend=GeminiSummaryBackend(
+                self.genai_client,
+                "gemini-3.8-flash",
+                fallback_models=ALL_FREE_GENERATION_MODELS,
+            )
         )
 
     async def _fetch_github_bundle(self, repo_id: str) -> dict[str, Any]:
@@ -367,3 +382,20 @@ class RepoPipeline:
         )
         self.db.upsert_part(updated)
         return self.db.get_part(repo_id) or updated
+
+    async def reembed_all_analyzed(self, *, limit: int = 200) -> int:
+        """Re-compute embeddings for ANALYZED records using existing summaries (0 LLM tokens)."""
+        parts = self.db.list_parts(status="ANALYZED", limit=limit, include_excluded=False)
+        count = 0
+        for part in parts:
+            embed_text = (
+                f"{part.one_line_pitch}\n{part.problem_solved}\n{' '.join(part.key_features)}"
+            ).strip() or part.repo_id
+            vec = await self.embedder.embed(embed_text)
+            if vec is None:
+                continue
+            updated = part.model_copy(update={"embedding_blob": vector_to_blob(vec)})
+            self.db.upsert_part(updated)
+            assign_dedup_group(self.db, part.repo_id)
+            count += 1
+        return count

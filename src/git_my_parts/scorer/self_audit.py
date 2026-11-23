@@ -2,12 +2,17 @@
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from git_my_parts.models import RUBRIC_KEYS, TAXONOMY_L2_LABELS, TAXONOMY_L2_TO_L1
-from git_my_parts.scorer.decision_scorer import QuotaExhaustedError, _is_quota_error
+from git_my_parts.scorer.decision_scorer import (
+    ALL_FREE_GENERATION_MODELS,
+    QuotaExhaustedError,
+    _is_quota_error,
+)
 from git_my_parts.storage.db import CatalogDB
 
 
@@ -200,11 +205,18 @@ def deterministic_fallback_recommendations(metrics: AuditMetrics) -> list[str]:
 
 
 class GeminiAuditAdvisor:
-    """Gemini Flash advisor generating monthly self-audit suggestions (~1k tokens)."""
+    """Gemini Flash advisor generating monthly self-audit suggestions with 6-model cascade."""
 
-    def __init__(self, client: Any, model_name: str = "gemini-3.5-flash") -> None:
+    def __init__(
+        self,
+        client: Any,
+        model_name: str = "gemini-3.8-flash",
+        *,
+        fallback_models: Sequence[str] | None = ALL_FREE_GENERATION_MODELS,
+    ) -> None:
         self.client = client
         self.model_name = model_name
+        self.fallback_models = tuple(fallback_models or ())
 
     async def advise(self, metrics: AuditMetrics) -> list[str]:
         """Generate 3-5 concrete Korean improvement recommendations from AuditMetrics JSON."""
@@ -213,18 +225,27 @@ class GeminiAuditAdvisor:
             '{"recommendations": ["..."]} with 3-5 concrete Korean actions.\n'
             f"{metrics.model_dump_json()}"
         )
-        try:
-            resp = await self.client.aio.models.generate_content(
-                model=self.model_name,
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-        except Exception as exc:
-            if _is_quota_error(exc):
-                raise QuotaExhaustedError(str(exc)) from exc
-            raise
-        data = json.loads(getattr(resp, "text", "{}"))
-        return [str(x) for x in data.get("recommendations", [])][:5]
+        candidates = [
+            self.model_name,
+            *(m for m in self.fallback_models if m != self.model_name),
+        ]
+        last_exc: Exception | None = None
+        for candidate in candidates:
+            try:
+                resp = await self.client.aio.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                self.model_name = candidate
+                data = json.loads(getattr(resp, "text", "{}"))
+                return [str(x) for x in data.get("recommendations", [])][:5]
+            except Exception as exc:
+                if _is_quota_error(exc):
+                    last_exc = exc
+                    continue
+                raise
+        raise QuotaExhaustedError(str(last_exc or "All audit models exhausted"))
 
 
 class SelfAuditEngine:

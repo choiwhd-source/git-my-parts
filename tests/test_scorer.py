@@ -5,7 +5,10 @@ import pytest
 from git_my_parts.collector.preprocessor import PreprocessResult
 from git_my_parts.models import StaticMetrics
 from git_my_parts.scorer.decision_scorer import (
+    ALL_FREE_GENERATION_MODELS,
+    FLASH_MODEL_FALLBACK_CHAIN,
     DecisionResult,
+    FallbackJsonScorer,
     QuotaExhaustedError,
     _parse_decisions_response,
     build_decision_questions,
@@ -18,6 +21,7 @@ from git_my_parts.scorer.rubric_blender import (
     expected_score_from_probs,
 )
 from git_my_parts.scorer.summarizer import (
+    GeminiSummaryBackend,
     PartSummary,
     SummaryGenerator,
     should_summarize,
@@ -358,3 +362,64 @@ async def test_summarizer_and_zero_token_fallback() -> None:
     direct_fb = zero_token_fallback_summary("Desc", ["a", "b"], "Readme body")
     assert direct_fb.is_provisional is True
     assert direct_fb.key_features == ["a", "b"]
+
+
+async def test_multi_model_flash_cascade_on_503_and_429_and_embedder_default() -> None:
+    from git_my_parts.pipeline import GeminiEmbedder
+
+    embedder = GeminiEmbedder(client=None)
+    assert embedder.model_name == "gemini-embedding-2"
+
+    tried_models: list[str] = []
+
+    class _FakeModelsApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried_models.append(model)
+            if model == "gemini-3.8-flash":
+                raise RuntimeError("503 UNAVAILABLE: experiencing high demand")
+            if model in {
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+            }:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+
+            class _Resp:
+                text = (
+                    '{"one_line_pitch": "3.1-lite 폴백 요약", '
+                    '"problem_solved": "문제 해결", '
+                    '"key_features": ["MCP", "폴백"], '
+                    '"is_valuable_prob": 0.85, "is_standalone_component": true, '
+                    '"has_mcp_support": true, "has_reusable_prompts": false, '
+                    '"component_type": "MCP_Server", '
+                    '"taxonomy_l2": "agent_mcp_skill.mcp_server_client", '
+                    '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+                    '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.8}}'
+                )
+
+            return _Resp()
+
+    class _FakeClient:
+        class aio:
+            models = _FakeModelsApi()
+
+    sum_backend = GeminiSummaryBackend(
+        _FakeClient(),
+        "gemini-3.8-flash",
+        fallback_models=ALL_FREE_GENERATION_MODELS,
+    )
+    summary = await sum_backend.summarize("o/cascade", "<untrusted_readme>hi</untrusted_readme>")
+    assert summary.one_line_pitch == "3.1-lite 폴백 요약"
+    assert sum_backend.model_name == "gemini-3.1-flash-lite"
+    assert tried_models == list(ALL_FREE_GENERATION_MODELS)
+
+    tried_models.clear()
+    json_scorer = FallbackJsonScorer(
+        _FakeClient(),
+        "gemini-3.8-flash",
+        fallback_models=(*FLASH_MODEL_FALLBACK_CHAIN, "gemini-3.1-flash-lite"),
+    )
+    dec = await json_scorer.score(PreprocessResult(repo_id="o/cascade"), {})
+    assert dec.component_type == "MCP_Server"
+    assert json_scorer.model_name == "gemini-3.1-flash-lite"
