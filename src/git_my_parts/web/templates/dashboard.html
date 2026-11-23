@@ -9,8 +9,14 @@
   <div class="card"><div>검토 필요</div><div class="num" style="color:var(--bad);">{{ stats.needs_review }}</div></div>
 </div>
 
+{% if error %}
+<div class="panel" style="border-color:var(--bad);color:var(--bad);">
+  <strong>요청 오류:</strong> {{ error }}
+</div>
+{% endif %}
+
 <div class="panel">
-  <form method="post" action="/manual" class="inline">
+  <form method="post" action="/manual" class="inline" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='분석 중... (10~20초 소요)';">
     <strong>수동 URL P0 등록:</strong>
     <input name="url" placeholder="https://github.com/owner/repo" style="min-width:320px;flex:1;" required />
     <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> 즉시 분석</label>
@@ -65,7 +71,15 @@
         </td>
         <td>{{ p.static_metrics.stars }}</td>
         <td><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
-        <td style="max-width:420px;">{{ p.one_line_pitch or p.drop_reason or "-" }}</td>
+        <td style="max-width:420px;">
+          {% if p.status == "SKIPPED" and drop_explanations.get(p.repo_id) %}
+            {% set d = drop_explanations[p.repo_id] %}
+            <div><strong>{{ d.summary }}</strong></div>
+            <div style="color:var(--muted);font-size:0.78rem;">{{ d.stage_label }} · {{ d.raw_reason }}</div>
+          {% else %}
+            {{ p.one_line_pitch or p.drop_reason or "-" }}
+          {% endif %}
+        </td>
         <td><a href="/parts/{{ p.repo_id }}">편집</a></td>
       </tr>
       {% else %}

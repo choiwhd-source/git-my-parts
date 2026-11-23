@@ -6,7 +6,7 @@ from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
 from git_my_parts.mcp_server.server import PartsMcpService
 from git_my_parts.models import MissedViralLog, PartRecord, RubricScores, StaticMetrics
 from git_my_parts.storage.db import CatalogDB
-from git_my_parts.web.app import create_web_app
+from git_my_parts.web.app import create_web_app, explain_drop_reason
 
 
 def _seed_db(tmp_path: Path) -> CatalogDB:
@@ -178,3 +178,157 @@ def test_web_console_auth_crud_fts_settings_and_remote_mcp(tmp_path: Path) -> No
                 ("o/demo",),
             ).fetchone()[0]
         assert cnt == 0
+
+
+def test_web_skipped_explainer_rescue_manual_redirect_and_non_ascii_login(tmp_path: Path) -> None:
+    db = _seed_db(tmp_path)
+    skipped = PartRecord(
+        repo_id="ruvnet/ruflo",
+        url="https://github.com/ruvnet/ruflo",
+        status="SKIPPED",
+        static_metrics=StaticMetrics(
+            stars=82282,
+            main_language="TypeScript",
+            dependency_weight=4,
+            dependency_summary="27 packages (package.json)",
+        ),
+        is_valuable_prob=0.336,
+        is_standalone_component=False,
+        component_type="MCP_Server",
+        scores=RubricScores(
+            quality=4.37,
+            performance=3.32,
+            trend=4.73,
+            compatibility=3.17,
+            maintenance=4.55,
+            lightness=2.0,
+            future_value=3.61,
+            total_score=3.68,
+        ),
+        drop_stage="STAGE_3_DECISION",
+        drop_reason="is_valuable_prob(0.34) < 0.70",
+        analyzed_by="gemini-decision-1",
+    )
+    db.upsert_part(skipped)
+
+    stage2_info = explain_drop_reason(
+        PartRecord(
+            repo_id="o/aw",
+            url="https://github.com/o/aw",
+            status="SKIPPED",
+            drop_stage="STAGE_2_STATIC",
+            drop_reason="awesome_link_list",
+        )
+    )
+    assert stage2_info is not None
+    assert "Awesome" in stage2_info["summary"]
+
+    stage3_info = explain_drop_reason(skipped)
+    assert stage3_info is not None
+    assert "34%" in stage3_info["summary"]
+    assert any("독립 부품 추출 부적합" in b for b in stage3_info["bullets"])
+    assert any("의존성 무거움" in b for b in stage3_info["bullets"])
+
+    class FakeAnalyzer:
+        def __init__(self) -> None:
+            self.resummarized: list[str] = []
+
+        async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            rec = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                status="ANALYZED",
+                one_line_pitch="Analyzed pitch",
+            )
+            db.upsert_part(rec)
+            return rec
+
+        async def resummarize(self, repo_id: str) -> PartRecord:
+            self.resummarized.append(repo_id)
+            cur = db.get_part(repo_id)
+            assert cur is not None
+            updated = cur.model_copy(update={"one_line_pitch": "Rescued pitch"})
+            db.upsert_part(updated)
+            return updated
+
+    analyzer = FakeAnalyzer()
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=analyzer,
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        # 1. Non-ASCII login input returns 401 cleanly instead of 500 TypeError
+        bad_login = client.post("/login", data={"token": "한글토큰"})
+        assert bad_login.status_code == 401
+
+        # 2. Dashboard and detail show Korean SKIPPED diagnosis + 7-rubric table
+        dash = client.get("/", headers=headers)
+        assert dash.status_code == 200
+        assert "AI 실무 가치 미달 (34% &lt; 70%)" in dash.text
+
+        detail = client.get("/parts/ruvnet/ruflo", headers=headers)
+        assert detail.status_code == 200
+        assert "독립 부품 추출 부적합" in detail.text
+        assert "수동 구제 + AI 요약 생성" in detail.text
+        assert "4.37" in detail.text
+
+        # 3. One-click rescue promotes SKIPPED -> ANALYZED and invokes resummarize
+        rescue = client.post(
+            "/parts/ruvnet/ruflo/rescue",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert rescue.status_code == 303
+        assert rescue.headers["location"] == "/parts/ruvnet/ruflo?notice=rescued"
+        rescued_part = db.get_part("ruvnet/ruflo")
+        assert rescued_part is not None
+        assert rescued_part.status == "ANALYZED"
+        assert rescued_part.drop_reason == ""
+        assert rescued_part.one_line_pitch == "Rescued pitch"
+        assert analyzer.resummarized == ["ruvnet/ruflo"]
+
+        # 4. Manual URL submission redirects directly to detail page (and invalid URL to error)
+        manual_ok = client.post(
+            "/manual",
+            headers=headers,
+            data={"url": "https://github.com/affaan-m/ECC/tree/main", "analyze_now": "1"},
+            follow_redirects=False,
+        )
+        assert manual_ok.status_code == 303
+        assert manual_ok.headers["location"] == "/parts/affaan-m/ECC?notice=manual_done"
+
+        manual_bad = client.post(
+            "/manual",
+            headers=headers,
+            data={"url": "https://example.com/not-github", "analyze_now": "1"},
+            follow_redirects=False,
+        )
+        assert manual_bad.status_code == 303
+        assert manual_bad.headers["location"].startswith("/?error=")
+
+        # 5. Permanent exclude sets SKIPPED (blocks re-crawl) and removes from FTS5
+        exclude = client.post(
+            "/parts/o/demo/exclude",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert exclude.status_code == 303
+        assert exclude.headers["location"] == "/parts/o/demo?notice=excluded"
+        excluded_part = db.get_part("o/demo")
+        assert excluded_part is not None
+        assert excluded_part.status == "SKIPPED"
+        assert excluded_part.drop_reason == "user_excluded"
+        with db.connect() as conn:
+            fts_cnt = conn.execute(
+                "SELECT COUNT(*) FROM parts_fts WHERE repo_id = ?",
+                ("o/demo",),
+            ).fetchone()[0]
+        assert fts_cnt == 0
+        excluded_detail = client.get("/parts/o/demo?notice=excluded", headers=headers)
+        assert excluded_detail.status_code == 200
+        assert "사용자 영구 제외" in excluded_detail.text
+        assert "영구 제외 처리되었습니다." in excluded_detail.text

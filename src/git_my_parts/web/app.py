@@ -3,6 +3,7 @@
 import hmac
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -21,6 +22,7 @@ from git_my_parts.models import (
     TAXONOMY_L2_TO_L1,
     AdoptionStatus,
     ComponentType,
+    PartRecord,
     PartReview,
     PartStatus,
     derive_taxonomy_l1,
@@ -38,6 +40,110 @@ def _split_lines(raw: str) -> list[str]:
 
 def _split_csv(raw: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _tokens_match(provided: str, expected: str) -> bool:
+    """Constant-time UTF-8 safe token comparison (handles non-ASCII input safely)."""
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+_STAGE2_REASON_MAP: dict[str, str] = {
+    "archived": "보관(Archived) 처리된 저장소입니다.",
+    "below_min_stars": "최소 스타 수 게이트 기준에 미달했습니다.",
+    "awesome_link_list": "외부 저장소 링크 모음집(Awesome 북마크 리스트)으로 판정되었습니다.",
+    "empty_or_minimal_repo": "분석할 코드·프롬프트·문서 파일이 너무 적습니다.",
+}
+
+
+def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
+    """Build a zero-token Korean diagnostic explanation for a SKIPPED catalog record."""
+    if part.status != "SKIPPED":
+        return None
+
+    raw_reason = (part.drop_reason or "").strip()
+    stage = part.drop_stage or "STAGE_3_DECISION"
+    bullets: list[str] = []
+
+    if raw_reason == "user_excluded":
+        return {
+            "stage_label": "사용자 영구 제외",
+            "summary": "사용자가 영구 제외하여 재수집이 차단되었습니다.",
+            "raw_reason": raw_reason,
+            "bullets": [
+                "MCP 검색과 ANALYZED 목록에서 제외되며 일일 크롤링에서도 재수집되지 않습니다. "
+                "필요 시 수동 구제로 복원할 수 있습니다."
+            ],
+        }
+
+    if raw_reason == "marked_collection_noise":
+        return {
+            "stage_label": "사용자 피드백 차단",
+            "summary": "사용자가 수집 노이즈(오탐)로 표시하여 제외되었습니다.",
+            "raw_reason": raw_reason,
+            "bullets": ["실사용 리뷰의 '수집 노이즈(오탐)' 태그에 의해 SKIPPED 처리되었습니다."],
+        }
+
+    if stage == "STAGE_2_STATIC":
+        summary = _STAGE2_REASON_MAP.get(
+            raw_reason,
+            f"2단계 정적 필터에서 제외되었습니다 ({raw_reason or '기준 미달'}).",
+        )
+        if raw_reason == "below_min_stars":
+            bullets.append(
+                f"현재 스타 {part.static_metrics.stars:,}개로 수집 최소 기준을 넘지 못했습니다."
+            )
+        elif raw_reason == "awesome_link_list":
+            bullets.append("독립 실행 가능한 코드/스킬보다 외부 GitHub 링크 비중이 높습니다.")
+        return {
+            "stage_label": "2단계 정적 필터 (0토큰)",
+            "summary": summary,
+            "raw_reason": raw_reason or stage,
+            "bullets": bullets,
+        }
+
+    prob_pct = round(part.is_valuable_prob * 100)
+    if "is_valuable_prob" in raw_reason or part.is_valuable_prob < 0.70:
+        summary = f"AI 실무 가치 미달 ({prob_pct}% < 70%)"
+        bullets.append(
+            f"AI({part.analyzed_by or 'Decision'})가 과장 광고·래퍼가 아닌 "
+            f"실질 개발/스킬 가치 확률을 {prob_pct}%로 판정했습니다 (통과 기준 70%)."
+        )
+    else:
+        summary = f"3단계 AI 정성 판정에서 제외됨 ({raw_reason or '기준 미달'})"
+
+    if not part.is_standalone_component:
+        bullets.append("독립 부품 추출 부적합 (is_standalone_component = False)")
+    if part.static_metrics.dependency_weight >= 4:
+        dep_info = (
+            part.static_metrics.dependency_summary
+            or f"무게 {part.static_metrics.dependency_weight}"
+        )
+        bullets.append(f"의존성 무거움 ({dep_info}, 가벼움 {part.scores.lightness:.1f}/5.0)")
+
+    low_metrics: list[str] = []
+    if part.scores.performance < 3.5:
+        low_metrics.append(f"성능·실효성 {part.scores.performance:.2f}")
+    if part.scores.compatibility < 3.5:
+        low_metrics.append(f"호환성 {part.scores.compatibility:.2f}")
+    if part.scores.quality < 3.5:
+        low_metrics.append(f"품질 {part.scores.quality:.2f}")
+    if part.scores.future_value < 3.5:
+        low_metrics.append(f"미래가치 {part.scores.future_value:.2f}")
+    if low_metrics:
+        bullets.append(f"낮은 정성 지표: {', '.join(low_metrics)}")
+
+    if part.static_metrics.stars >= 10000 and part.scores.total_score >= 3.5:
+        bullets.append(
+            f"스타({part.static_metrics.stars:,}★) 덕분에 "
+            f"총점({part.scores.total_score:.2f})은 높지만 실무 가치 게이트를 넘지 못했습니다."
+        )
+
+    return {
+        "stage_label": "3단계 AI 정성 게이트",
+        "summary": summary,
+        "raw_reason": raw_reason or stage,
+        "bullets": bullets,
+    }
 
 
 def create_web_app(
@@ -101,9 +207,9 @@ def create_web_app(
         cookie_token = request.cookies.get("gmp_session", "")
 
         is_valid = (
-            bool(token) and hmac.compare_digest(token, expected_token)
+            bool(token) and _tokens_match(token, expected_token)
         ) or (
-            bool(cookie_token) and hmac.compare_digest(cookie_token, expected_token)
+            bool(cookie_token) and _tokens_match(cookie_token, expected_token)
         )
         if is_valid:
             return await call_next(request)
@@ -123,7 +229,7 @@ def create_web_app(
 
     @app.post("/login")
     async def login_submit(request: Request, token: str = Form(...)) -> Response:
-        if expected_token and not hmac.compare_digest(token.strip(), expected_token):
+        if expected_token and not _tokens_match(token.strip(), expected_token):
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -142,6 +248,7 @@ def create_web_app(
         component_type: str = "",
         min_stars: int = 0,
         needs_review: str = "",
+        error: str = "",
     ) -> Response:
         parts = db.list_parts(
             status=status or None,
@@ -151,24 +258,39 @@ def create_web_app(
             query=q or None,
         )
         stats = db.get_catalog_stats()
+        drop_explanations = {
+            p.repo_id: info
+            for p in parts
+            if p.status == "SKIPPED" and (info := explain_drop_reason(p)) is not None
+        }
         return templates.TemplateResponse(
             request,
             "dashboard.html",
             {
                 "parts": parts,
                 "stats": stats,
+                "drop_explanations": drop_explanations,
                 "q": q,
                 "status": status,
                 "component_type": component_type,
                 "min_stars": min_stars,
                 "needs_review": needs_review == "1",
+                "error": error,
             },
         )
 
     @app.post("/manual")
     async def add_manual(url: str = Form(...), analyze_now: str = Form("")) -> Response:
-        await service.add_manual_repo(url=url.strip(), analyze_now=analyze_now == "1")
-        return RedirectResponse(url="/", status_code=303)
+        try:
+            result = await service.add_manual_repo(
+                url=url.strip(), analyze_now=analyze_now == "1"
+            )
+        except ValueError as exc:
+            return RedirectResponse(url=f"/?error={quote(str(exc))}", status_code=303)
+        return RedirectResponse(
+            url=f"/parts/{result['repo_id']}?notice=manual_done",
+            status_code=303,
+        )
 
     @app.get("/audit", response_class=HTMLResponse)
     async def audit_page(request: Request) -> Response:
@@ -219,7 +341,7 @@ def create_web_app(
         return RedirectResponse(url="/settings", status_code=303)
 
     @app.get("/parts/{repo_id:path}", response_class=HTMLResponse)
-    async def part_detail(request: Request, repo_id: str) -> Response:
+    async def part_detail(request: Request, repo_id: str, notice: str = "") -> Response:
         part = db.get_part(repo_id)
         if part is None:
             raise HTTPException(status_code=404, detail="Part not found")
@@ -231,6 +353,8 @@ def create_web_app(
                 "taxonomy_labels": TAXONOMY_L2_LABELS,
                 "reviews": db.list_part_reviews(repo_id),
                 "feedback_tags": FEEDBACK_TAGS,
+                "drop_info": explain_drop_reason(part),
+                "notice": notice,
             },
         )
 
@@ -267,12 +391,47 @@ def create_web_app(
             )
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
+    @app.post("/parts/{repo_id:path}/rescue")
+    async def part_rescue(repo_id: str) -> Response:
+        existing = db.get_part(repo_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Part not found")
+        promoted = existing.model_copy(
+            update={
+                "status": "ANALYZED",
+                "drop_stage": None,
+                "drop_reason": "",
+                "needs_review": False,
+            }
+        )
+        db.upsert_part(promoted)
+        if service.manual_analyzer is not None and hasattr(service.manual_analyzer, "resummarize"):
+            await service.manual_analyzer.resummarize(repo_id)
+        return RedirectResponse(url=f"/parts/{repo_id}?notice=rescued", status_code=303)
+
     @app.post("/parts/{repo_id:path}/resummarize")
     async def part_resummarize(repo_id: str) -> Response:
         if service.manual_analyzer is None or not hasattr(service.manual_analyzer, "resummarize"):
             raise HTTPException(status_code=501, detail="Resummarize requires GEMINI_API_KEY")
         await service.manual_analyzer.resummarize(repo_id)
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+
+    @app.post("/parts/{repo_id:path}/exclude")
+    async def part_exclude(repo_id: str) -> Response:
+        existing = db.get_part(repo_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Part not found")
+        excluded = existing.model_copy(
+            update={
+                "status": "SKIPPED",
+                "drop_stage": None,
+                "drop_reason": "user_excluded",
+                "needs_review": False,
+                "primary_repo_id": None,
+            }
+        )
+        db.upsert_part(excluded)
+        return RedirectResponse(url=f"/parts/{repo_id}?notice=excluded", status_code=303)
 
     @app.post("/parts/{repo_id:path}/delete")
     async def part_delete(repo_id: str) -> Response:

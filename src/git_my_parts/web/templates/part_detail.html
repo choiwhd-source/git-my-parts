@@ -1,6 +1,42 @@
 {% extends "base.html" %}
 {% block title %}{{ part.repo_id }} - 편집{% endblock %}
 {% block content %}
+{% if notice == "manual_done" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>수동 URL 등록 및 진단이 완료되었습니다.</strong> 아래에서 분석 결과를 바로 확인하세요.
+</div>
+{% elif notice == "rescued" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>수동 구제가 완료되었습니다.</strong> 상태가 ANALYZED로 승격되었고 AI 요약·임베딩이 반영되었습니다.
+</div>
+{% elif notice == "excluded" %}
+<div class="panel" style="border-color:var(--warn);color:var(--warn);">
+  <strong>영구 제외 처리되었습니다.</strong> 검색에서 제외되며 향후 자동 크롤링에서도 재수집되지 않습니다.
+</div>
+{% endif %}
+
+{% if drop_info %}
+<div class="panel" style="border-color:var(--warn);">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <span class="badge SKIPPED">{{ drop_info.stage_label }}</span>
+      <strong style="margin-left:8px;">{{ drop_info.summary }}</strong>
+      <span style="color:var(--muted);font-size:0.82rem;margin-left:8px;">({{ drop_info.raw_reason }})</span>
+    </div>
+    <form method="post" action="/parts/{{ part.repo_id }}/rescue" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='구제 및 요약 생성 중...';">
+      <button type="submit">수동 구제 + AI 요약 생성</button>
+    </form>
+  </div>
+  {% if drop_info.bullets %}
+  <ul style="margin:10px 0 0 18px;color:var(--muted);font-size:0.9rem;">
+    {% for b in drop_info.bullets %}
+    <li>{{ b }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;">
     <h2 style="margin:0;">{{ part.repo_id }}</h2>
@@ -11,6 +47,28 @@
     Total Score: {{ "%.2f"|format(part.scores.total_score) }} | Use Count: {{ part.use_count }} |
     Analyzed By: {{ part.analyzed_by or "-" }}
   </p>
+
+  <table style="margin-bottom:14px;font-size:0.85rem;">
+    <thead>
+      <tr>
+        <th>품질</th><th>성능·실효성</th><th>트렌드</th><th>호환성</th>
+        <th>유지보수</th><th>가벼움</th><th>미래가치</th><th>독립 부품</th><th>의존성 무게</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>{{ "%.2f"|format(part.scores.quality) }}</td>
+        <td>{{ "%.2f"|format(part.scores.performance) }}</td>
+        <td>{{ "%.2f"|format(part.scores.trend) }}</td>
+        <td>{{ "%.2f"|format(part.scores.compatibility) }}</td>
+        <td>{{ "%.2f"|format(part.scores.maintenance) }}</td>
+        <td>{{ "%.2f"|format(part.scores.lightness) }}</td>
+        <td>{{ "%.2f"|format(part.scores.future_value) }}</td>
+        <td>{{ "예" if part.is_standalone_component else "아니오" }}</td>
+        <td>{{ part.static_metrics.dependency_weight }}/5 ({{ part.static_metrics.dependency_summary or "-" }})</td>
+      </tr>
+    </tbody>
+  </table>
 
   <form method="post" action="/parts/{{ part.repo_id }}">
     <div class="field">
@@ -72,12 +130,17 @@
     </div>
   </form>
 
-  <div style="display:flex;gap:10px;margin-top:18px;">
+  <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
     <form method="post" action="/parts/{{ part.repo_id }}/resummarize">
       <button type="submit" class="secondary">AI 요약 재생성</button>
     </form>
-    <form method="post" action="/parts/{{ part.repo_id }}/delete" onsubmit="return confirm('정말 삭제할까요?');">
-      <button type="submit" class="danger">카탈로그에서 삭제</button>
+    {% if part.status != "SKIPPED" %}
+    <form method="post" action="/parts/{{ part.repo_id }}/exclude" onsubmit="return confirm('검색에서 제외하고 향후 재수집을 차단할까요?');">
+      <button type="submit" class="secondary">영구 제외 (재수집 차단)</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/parts/{{ part.repo_id }}/delete" onsubmit="return confirm('DB에서 완전히 삭제할까요? (이후 크롤링 시 다시 수집될 수 있습니다)');">
+      <button type="submit" class="danger">완전 삭제 (재수집 허용)</button>
     </form>
   </div>
 </div>
