@@ -4,7 +4,16 @@
 <div class="cards">
   <div class="card"><div>전체</div><div class="num">{{ stats.total }}</div></div>
   <div class="card"><div>ANALYZED</div><div class="num" style="color:var(--ok);">{{ stats.analyzed }}</div></div>
-  <div class="card"><div>PENDING</div><div class="num" style="color:var(--warn);">{{ stats.pending }}</div></div>
+  <div class="card">
+    <div>PENDING</div>
+    <div class="num" style="color:var(--warn);">{{ stats.pending }}</div>
+    {% if stats.pending > 0 %}
+    <form class="inline" method="post" action="/pending/heal" style="margin-top:6px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='분석 중...';">
+      <input type="hidden" name="limit" value="3" />
+      <button type="submit" class="analyze-btn secondary" data-label="3건 분석 실행" style="padding:3px 8px;font-size:0.75rem;">3건 분석 실행</button>
+    </form>
+    {% endif %}
+  </div>
   <div class="card"><div>SKIPPED</div><div class="num" style="color:var(--muted);">{{ stats.skipped }}</div></div>
   <div class="card"><div>EXCLUDED</div><div class="num" style="color:#f472b6;">{{ stats.excluded }}</div></div>
   <div class="card"><div>검토 필요</div><div class="num" style="color:var(--bad);">{{ stats.needs_review }}</div></div>
@@ -122,6 +131,11 @@
         </td>
         <td>
           <a href="/parts/{{ p.repo_id }}">편집</a>
+          {% if p.status in ["PENDING", "FAILED"] %}
+          <form method="post" action="/parts/{{ p.repo_id }}/analyze" style="margin-top:6px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='분석 중...';">
+            <button type="submit" class="analyze-btn" data-label="지금 AI 분석" style="padding:3px 8px;font-size:0.75rem;">지금 AI 분석</button>
+          </form>
+          {% endif %}
           {% if p.needs_review %}
           <form method="post" action="/parts/{{ p.repo_id }}/review-done" style="margin-top:6px;">
             <input type="hidden" name="next_url" value="{{ '/?needs_review=1' if needs_review else '/' }}" />
@@ -155,6 +169,10 @@ window.addEventListener("pageshow", function () {
     btn.disabled = false;
     btn.textContent = "등록 / 진단";
   }
+  document.querySelectorAll(".analyze-btn").forEach(function (ab) {
+    ab.disabled = false;
+    ab.textContent = ab.getAttribute("data-label") || "지금 AI 분석";
+  });
 });
 </script>
 {% endblock %}

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from git_my_parts.models import SourceTrack, StaticMetrics
 
 MAX_TREE_CANDIDATES = 250
+MAX_CHOICE_PATH_CHARS = 128
 SMALL_REPO_AUTO_LIMIT = 3
 MIN_DIET_README_CHARS = 200
 MAX_DIET_README_CHARS = 9000
@@ -39,6 +40,7 @@ NOISE_DIRS: tuple[str, ...] = (
     ".git/",
     "tests/",
     "test/",
+    "__tests__/",
     "__pycache__/",
     "docs/images/",
     "assets/",
@@ -313,6 +315,8 @@ def compress_file_tree(
     """Filter noise files/directories and cap candidate paths to <= max_candidates."""
     filtered: list[TreeEntry] = []
     for entry in entries:
+        if len(entry.path) > MAX_CHOICE_PATH_CHARS:
+            continue
         lower = entry.path.lower()
         if any(lower.endswith(ext) for ext in NOISE_EXTENSIONS):
             continue

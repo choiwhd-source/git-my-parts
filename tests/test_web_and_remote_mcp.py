@@ -554,3 +554,88 @@ def test_web_needs_review_reason_and_one_click_done(tmp_path: Path) -> None:
         part_final = db.get_part("o/uncertain")
         assert part_final is not None
         assert part_final.needs_review is False
+
+
+def test_web_pending_one_click_analyze_and_batch_heal(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "pending_web.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="DeusData/codebase-memory-mcp",
+            url="https://github.com/DeusData/codebase-memory-mcp",
+            source_track="evergreen",
+            priority="P2",
+            status="PENDING",
+            static_metrics=StaticMetrics(stars=49051, main_language="C"),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/pending-two",
+            url="https://github.com/o/pending-two",
+            source_track="evergreen",
+            priority="P2",
+            status="PENDING",
+        )
+    )
+
+    class _StubAnalyzer:
+        async def analyze(
+            self,
+            repo_id: str,
+            url: str,
+            *,
+            source_track: str = "manual",
+            priority: str = "P0",
+        ) -> PartRecord:
+            cur = db.get_part(repo_id)
+            updated = (cur or PartRecord(repo_id=repo_id, url=url)).model_copy(
+                update={
+                    "status": "ANALYZED",
+                    "scores": RubricScores(total_score=4.22, confidence=0.88),
+                    "one_line_pitch": "Scored and analyzed",
+                }
+            )
+            db.upsert_part(updated)
+            return updated
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=_StubAnalyzer(),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        dash = client.get("/", headers=headers)
+        assert dash.status_code == 200
+        assert "지금 AI 분석" in dash.text
+        assert "3건 분석 실행" in dash.text
+
+        detail = client.get("/parts/DeusData/codebase-memory-mcp", headers=headers)
+        assert detail.status_code == 200
+        assert "지금 AI 전체 분석 실행" in detail.text
+
+        resp = client.post(
+            "/parts/DeusData/codebase-memory-mcp/analyze",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/parts/DeusData/codebase-memory-mcp?notice=analyzed"
+        scored = db.get_part("DeusData/codebase-memory-mcp")
+        assert scored is not None
+        assert scored.status == "ANALYZED"
+        assert scored.scores.total_score == 4.22
+
+        heal_resp = client.post(
+            "/pending/heal",
+            headers=headers,
+            data={"limit": "3"},
+            follow_redirects=False,
+        )
+        assert heal_resp.status_code == 303
+        scored_two = db.get_part("o/pending-two")
+        assert scored_two is not None
+        assert scored_two.status == "ANALYZED"

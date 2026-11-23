@@ -30,6 +30,7 @@ from git_my_parts.models import (
     derive_taxonomy_l1,
 )
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
+from git_my_parts.scorer.self_healing import SelfHealingWorker
 from git_my_parts.storage.db import CatalogDB
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
@@ -322,6 +323,14 @@ def create_web_app(
             status_code=303,
         )
 
+    @app.post("/pending/heal")
+    async def heal_pending(limit: int = Form(3)) -> Response:
+        if service.manual_analyzer is None:
+            raise HTTPException(status_code=501, detail="Heal requires GEMINI_API_KEY")
+        worker = SelfHealingWorker(db=db, pipeline=service.manual_analyzer)  # type: ignore[arg-type]
+        await worker.process_pending_queue(limit=max(1, min(10, limit)))
+        return RedirectResponse(url="/", status_code=303)
+
     @app.get("/audit", response_class=HTMLResponse)
     async def audit_page(request: Request) -> Response:
         report = await SelfAuditEngine(db=db).run(use_ai=False)
@@ -474,6 +483,19 @@ def create_web_app(
                 )
             )
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+
+    @app.post("/parts/{repo_id:path}/analyze")
+    async def part_analyze_now(repo_id: str, next_url: str = Form("")) -> Response:
+        if service.manual_analyzer is None:
+            raise HTTPException(status_code=501, detail="Analyze requires GEMINI_API_KEY")
+        await service.manual_analyzer.analyze(repo_id, f"https://github.com/{repo_id}")
+        clean_next = next_url.strip()
+        target = (
+            clean_next
+            if clean_next.startswith("/") and not clean_next.startswith("//")
+            else f"/parts/{repo_id}?notice=analyzed"
+        )
+        return RedirectResponse(url=target, status_code=303)
 
     @app.post("/parts/{repo_id:path}/rescue")
     async def part_rescue(repo_id: str) -> Response:

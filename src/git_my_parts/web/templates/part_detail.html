@@ -25,6 +25,27 @@
 <div class="panel" style="border-color:var(--ok);color:var(--ok);">
   <strong>검토 완료 처리되었습니다.</strong>
 </div>
+{% elif notice == "analyzed" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>AI 전체 채점 및 요약·임베딩 생성이 완료되었습니다.</strong>
+</div>
+{% endif %}
+
+{% if part.status in ["PENDING", "FAILED"] %}
+<div class="panel" style="border-color:var(--warn);">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <span class="badge {{ part.status }}">{{ part.status }}</span>
+      <strong style="margin-left:8px;">아직 AI 정식 채점 전인 항목입니다.</strong>
+      {% if part.error_message %}
+      <div style="color:var(--bad);font-size:0.82rem;margin-top:4px;">최근 오류: {{ part.error_message[:160] }}</div>
+      {% endif %}
+    </div>
+    <form id="analyze-now-form" method="post" action="/parts/{{ part.repo_id }}/analyze" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='AI 채점 중... (10~20초 소요)';">
+      <button type="submit">지금 AI 전체 분석 실행</button>
+    </form>
+  </div>
+</div>
 {% endif %}
 
 {% if part.needs_review %}
@@ -239,11 +260,20 @@
 <script>
 window.addEventListener("pageshow", function () {
   var form = document.getElementById("rescue-form");
-  if (!form) return;
-  var btn = form.querySelector("button[type=submit]");
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = "수동 구제 + AI 요약 생성";
+  if (form) {
+    var btn = form.querySelector("button[type=submit]");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "수동 구제 + AI 요약 생성";
+    }
+  }
+  var aform = document.getElementById("analyze-now-form");
+  if (aform) {
+    var abtn = aform.querySelector("button[type=submit]");
+    if (abtn) {
+      abtn.disabled = false;
+      abtn.textContent = "지금 AI 전체 분석 실행";
+    }
   }
 });
 </script>

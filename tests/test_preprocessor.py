@@ -232,3 +232,15 @@ def test_preprocess_repository_rules_and_small_repo_auto_paths() -> None:
     )
     assert low_star.dropped is True
     assert low_star.drop_reason == "below_min_stars(450 < 2000)"
+
+    # 5. Paths > 128 chars or inside __tests__/ are excluded from candidate_paths
+    long_path = "packages/sub/" + ("a" * 130) + ".py"
+    jest_path = "packages/agent/src/__tests__/cassettes/sample.json"
+    compressed = compress_file_tree(
+        [
+            TreeEntry(path=long_path, size=900),
+            TreeEntry(path=jest_path, size=900),
+            TreeEntry(path="src/core.py", size=400),
+        ]
+    )
+    assert [e.path for e in compressed] == ["src/core.py"]
