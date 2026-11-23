@@ -25,6 +25,7 @@ from git_my_parts.models import (
     PartStatus,
     derive_taxonomy_l1,
 )
+from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
 from git_my_parts.storage.db import CatalogDB
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
@@ -168,6 +169,21 @@ def create_web_app(
     async def add_manual(url: str = Form(...), analyze_now: str = Form("")) -> Response:
         await service.add_manual_repo(url=url.strip(), analyze_now=analyze_now == "1")
         return RedirectResponse(url="/", status_code=303)
+
+    @app.get("/audit", response_class=HTMLResponse)
+    async def audit_page(request: Request) -> Response:
+        report = await SelfAuditEngine(db=db).run(use_ai=False)
+        return templates.TemplateResponse(request, "audit.html", {"report": report})
+
+    @app.post("/audit/ai", response_class=HTMLResponse)
+    async def audit_ai_page(request: Request) -> Response:
+        advisor = None
+        if settings.gemini_api_key:
+            from google import genai
+
+            advisor = GeminiAuditAdvisor(genai.Client(api_key=settings.gemini_api_key))
+        report = await SelfAuditEngine(db=db, advisor=advisor).run(use_ai=advisor is not None)
+        return templates.TemplateResponse(request, "audit.html", {"report": report})
 
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(request: Request) -> Response:

@@ -19,6 +19,7 @@ from git_my_parts.collector.migration import migrate_vault_seed
 from git_my_parts.collector.trending import TrendCollector
 from git_my_parts.config import get_settings
 from git_my_parts.pipeline import RepoPipeline
+from git_my_parts.scorer.self_audit import SelfAuditEngine
 from git_my_parts.scorer.self_healing import SelfHealingWorker
 from git_my_parts.storage.db import CatalogDB
 
@@ -86,6 +87,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument("--host", default=None, help="Bind host (default from Settings)")
     serve_parser.add_argument("--port", type=int, default=None, help="Bind port (default 8765)")
+
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Run zero-token 4-dimension self-audit and optional Gemini Flash advisory",
+    )
+    audit_parser.add_argument("--no-ai", action="store_true", help="Skip LLM advisory call")
+    audit_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     return parser
 
 
@@ -205,6 +213,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         port = args.port or settings.server_port
         app = create_web_app()
         uvicorn.run(app, host=host, port=port)
+        return 0
+
+    if args.command == "audit":
+        from google import genai
+
+        from git_my_parts.scorer.self_audit import GeminiAuditAdvisor
+
+        settings = get_settings()
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        advisor = (
+            GeminiAuditAdvisor(genai.Client(api_key=settings.gemini_api_key))
+            if (not args.no_ai and settings.gemini_api_key)
+            else None
+        )
+        report = asyncio.run(SelfAuditEngine(db=db, advisor=advisor).run(use_ai=not args.no_ai))
+        if args.format == "json":
+            print(report.model_dump_json(indent=2))
+        else:
+            print(f"## Self-Audit Report (AI={report.used_ai})")
+            print(f"- Analyzed: {report.metrics.total_analyzed}")
+            print(f"- Used/Adopted: {report.metrics.used_or_adopted_count}")
+            print(f"- Blind Spot Keywords: {report.metrics.keyword_blind_spots}")
+            print(f"- False Negatives: {report.metrics.false_negative_counts}")
+            print(f"- Feedback Tags: {report.metrics.feedback_tag_counts}")
+            print("\n### Recommendations")
+            for rec in report.recommendations:
+                print(f"- {rec}")
         return 0
 
     return 0

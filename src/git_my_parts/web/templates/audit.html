@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}자가진단 - git-my-parts{% endblock %}
+{% block content %}
+<div class="cards">
+  <div class="card"><div>분석 완료</div><div class="num">{{ report.metrics.total_analyzed }}</div></div>
+  <div class="card"><div>실사용/채택</div><div class="num" style="color:var(--ok);">{{ report.metrics.used_or_adopted_count }}</div></div>
+  <div class="card"><div>키워드 사각지대</div><div class="num" style="color:var(--warn);">{{ report.metrics.keyword_blind_spots | length }}</div></div>
+  <div class="card"><div>과잉 차단</div><div class="num" style="color:var(--bad);">{{ report.metrics.false_negative_counts.values() | sum }}</div></div>
+</div>
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <h3 style="margin:0;">시스템 보강 제안 ({{ "AI + 팩트" if report.used_ai else "0토큰 규칙" }})</h3>
+    <form method="post" action="/audit/ai">
+      <button type="submit">Gemini Flash 보강 리포트 생성</button>
+    </form>
+  </div>
+  <ul>
+    {% for rec in report.recommendations %}
+    <li>{{ rec }}</li>
+    {% endfor %}
+  </ul>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">신규 키워드 사각지대 Top 5</h3>
+  <table>
+    <thead><tr><th>Keyword</th><th>누락 빈도</th><th>원클릭 추가</th></tr></thead>
+    <tbody>
+      {% for item in report.metrics.keyword_blind_spots %}
+      <tr>
+        <td><code>{{ item.keyword }}</code></td>
+        <td>{{ item.count }}</td>
+        <td>
+          <form method="post" action="/settings/keywords">
+            <input type="hidden" name="keyword" value="{{ item.keyword }}" />
+            <input type="hidden" name="track_target" value="track1" />
+            <button type="submit" class="secondary">track1 추가</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" style="color:var(--muted);">감지된 키워드 사각지대가 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">실사용 ROI 루브릭 프로필 (실사용/채택 vs 전체 평균)</h3>
+  <table>
+    <thead><tr><th>지표</th><th>전체 평균</th><th>실사용/채택 평균</th></tr></thead>
+    <tbody>
+      {% for key, ov in report.metrics.usage_roi_profile.overall_avg.items() %}
+      <tr>
+        <td><code>{{ key }}</code></td>
+        <td>{{ "%.2f"|format(ov) }}</td>
+        <td><strong>{{ "%.2f"|format(report.metrics.usage_roi_profile.used_avg.get(key, 0.0)) }}</strong></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">21개 소분류(Taxonomy L2) 커버리지</h3>
+  <table>
+    <thead><tr><th>L1</th><th>L2 코드</th><th>라벨</th><th>분석 건수</th><th>고득점(≥4.0)</th></tr></thead>
+    <tbody>
+      {% for c in report.metrics.taxonomy_coverage %}
+      <tr>
+        <td>{{ c.taxonomy_l1 }}</td>
+        <td><code>{{ c.taxonomy_l2 }}</code></td>
+        <td>{{ c.label }}</td>
+        <td>{{ c.analyzed_count }}</td>
+        <td>{{ c.high_score_count }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
