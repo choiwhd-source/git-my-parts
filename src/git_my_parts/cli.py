@@ -1,0 +1,195 @@
+"""CLI entry point for git-my-parts (gmp)."""
+
+import argparse
+import asyncio
+import json
+from collections.abc import Sequence
+
+from eval.runner import (
+    evaluate_dedup,
+    evaluate_preprocessor,
+    evaluate_scorer,
+    evaluate_search,
+    evaluate_slicer,
+    format_report_markdown,
+)
+from git_my_parts.collector.diagnostics import parse_github_repo_id
+from git_my_parts.collector.evergreen import EvergreenCollector
+from git_my_parts.collector.migration import migrate_vault_seed
+from git_my_parts.collector.trending import TrendCollector
+from git_my_parts.config import get_settings
+from git_my_parts.pipeline import RepoPipeline
+from git_my_parts.scorer.self_healing import SelfHealingWorker
+from git_my_parts.storage.db import CatalogDB
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the top-level CLI argument parser."""
+    parser = argparse.ArgumentParser(prog="gmp", description="git-my-parts CLI")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    eval_parser = subparsers.add_parser("eval", help="Run module-level benchmark evaluations")
+    eval_parser.add_argument(
+        "--module",
+        choices=["preprocessor", "scorer", "search", "dedup", "slicer", "all"],
+        default="all",
+        help="Target module to evaluate",
+    )
+    eval_parser.add_argument(
+        "--format",
+        choices=["markdown", "json"],
+        default="markdown",
+        help="Output format",
+    )
+
+    analyze_parser = subparsers.add_parser(
+        "analyze",
+        help="Analyze a GitHub repository URL and store it in the local catalog",
+    )
+    analyze_parser.add_argument("url", help="GitHub repository URL")
+
+    crawl_parser = subparsers.add_parser(
+        "crawl",
+        help="Collect proven GitHub repositories into the PENDING queue",
+    )
+    crawl_parser.add_argument(
+        "--track",
+        choices=["trend", "evergreen", "all"],
+        default="all",
+        help="Collection track to execute",
+    )
+    crawl_parser.add_argument("--limit", type=int, default=20, help="Max repos per track")
+
+    migrate_parser = subparsers.add_parser(
+        "migrate-vault",
+        help="Import seed repositories from legacy github_trend_vault database",
+    )
+    migrate_parser.add_argument(
+        "--vault-db",
+        default=r"data/vault_state.db",
+        help="Path to legacy vault_state.db",
+    )
+    migrate_parser.add_argument("--min-stars", type=int, default=1000, help="Minimum star filter")
+
+    heal_parser = subparsers.add_parser(
+        "heal",
+        help="Process PENDING queue (P0->P1->P2) and upgrade provisional scores",
+    )
+    heal_parser.add_argument("--pending-limit", type=int, default=10, help="Max PENDING items")
+    heal_parser.add_argument(
+        "--provisional-limit", type=int, default=5, help="Max provisional items to upgrade"
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run CLI command and return process exit code."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "eval":
+        reports = []
+        if args.module in {"preprocessor", "all"}:
+            reports.append(evaluate_preprocessor())
+        if args.module in {"scorer", "all"}:
+            reports.append(evaluate_scorer())
+        if args.module in {"search", "all"}:
+            reports.append(evaluate_search())
+        if args.module in {"dedup", "all"}:
+            reports.append(evaluate_dedup())
+        if args.module in {"slicer", "all"}:
+            reports.append(evaluate_slicer())
+
+        if args.format == "json":
+            print(json.dumps(reports, indent=2, ensure_ascii=False))
+        else:
+            for report in reports:
+                print(format_report_markdown(report))
+
+        return 0 if all(r.get("passed", False) for r in reports) else 1
+
+    if args.command == "analyze":
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            print("ERROR: GEMINI_API_KEY is not configured.")
+            return 1
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        pipeline = RepoPipeline(
+            db=db,
+            gemini_api_key=settings.gemini_api_key,
+            github_token=settings.github_token,
+        )
+        repo_id = parse_github_repo_id(args.url)
+        part = asyncio.run(pipeline.analyze(repo_id, f"https://github.com/{repo_id}"))
+        summary = {
+            "repo_id": part.repo_id,
+            "status": part.status,
+            "analyzed_by": part.analyzed_by,
+            "is_provisional": part.is_provisional,
+            "component_type": part.component_type,
+            "taxonomy_l1": part.taxonomy_l1,
+            "taxonomy_l2": part.taxonomy_l2,
+            "total_score": part.scores.total_score,
+            "one_line_pitch": part.one_line_pitch,
+            "core_code_paths": part.core_code_paths,
+            "core_prompt_paths": part.core_prompt_paths,
+            "core_spec_paths": part.core_spec_paths,
+        }
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "crawl":
+        settings = get_settings()
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        result: dict[str, list[str]] = {}
+        if args.track in {"trend", "all"}:
+            t_col = TrendCollector(db=db, github_token=settings.github_token)
+            result["trend"] = asyncio.run(t_col.collect(limit=args.limit))
+        if args.track in {"evergreen", "all"}:
+            e_col = EvergreenCollector(db=db, github_token=settings.github_token)
+            result["evergreen"] = asyncio.run(e_col.collect(limit=args.limit))
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "migrate-vault":
+        settings = get_settings()
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        stats = migrate_vault_seed(args.vault_db, db, min_stars=args.min_stars)
+        print(stats.model_dump_json(indent=2))
+        return 0
+
+    if args.command == "heal":
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            print("ERROR: GEMINI_API_KEY is not configured.")
+            return 1
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        pipeline = RepoPipeline(
+            db=db,
+            gemini_api_key=settings.gemini_api_key,
+            github_token=settings.github_token,
+        )
+        worker = SelfHealingWorker(db=db, pipeline=pipeline)
+        pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
+        heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
+        print(
+            json.dumps(
+                {
+                    "pending": pending_stats.model_dump(),
+                    "provisional_upgrade": heal_stats.model_dump(),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

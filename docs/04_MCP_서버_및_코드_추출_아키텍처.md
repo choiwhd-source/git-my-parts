@@ -29,6 +29,7 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
   - `max_dep_weight` (`int`, 기본값 `5`): 허용할 최대 의존성 무게 (1~5). 가벼운 순수 코드나 기획 템플릿만 원할 때 `2` 이하로 지정.
   - `only_mcp` (`bool`, 기본값 `False`): MCP 공식 지원 부품만 필터링 여부
   - `only_prompts` (`bool`, 기본값 `False`): 재사용 가능한 시스템 프롬프트/룰셋 포함 부품만 필터링 여부
+  - `min_stars` (`int`, 기본값 `0`): 최소 GitHub 스타 수 필터
   - `limit` (`int`, 기본값 `3`, 최대 `10`): 반환할 후보 개수
 - **Return Schema (JSON):**
   ```json

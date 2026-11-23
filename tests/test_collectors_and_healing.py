@@ -1,0 +1,226 @@
+import sqlite3
+from datetime import date
+from pathlib import Path
+
+import httpx
+
+from git_my_parts.collector.evergreen import (
+    EvergreenCollector,
+    build_evergreen_queries,
+    extract_awesome_github_repos,
+)
+from git_my_parts.collector.migration import migrate_vault_seed
+from git_my_parts.collector.trending import TrendCollector, build_trend_queries
+from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+from git_my_parts.scorer.self_healing import SelfHealingWorker
+from git_my_parts.storage.db import CatalogDB
+
+
+def test_build_trend_and_evergreen_queries_respect_proven_thresholds() -> None:
+    ref_day = date(2026, 11, 23)
+    trend_qs = build_trend_queries(
+        keywords=["ai", "llm", "mcp", "prd", "claude-code", "agent", "workflow"],
+        default_min_stars=2000,
+        niche_min_stars=1000,
+        reference_date=ref_day,
+    )
+    assert len(trend_qs) >= 2
+    for q in trend_qs:
+        assert len(q) <= 256
+        assert q.count(" OR ") <= 4
+        assert "pushed:>=2026-05-27" in q
+        assert "archived:false" in q
+    assert any("stars:>=1000" in q for q in trend_qs)
+    assert any("stars:>=2000" in q for q in trend_qs)
+
+    evergreen_qs = build_evergreen_queries(
+        default_min_stars=2000,
+        niche_min_stars=1000,
+        reference_date=ref_day,
+    )
+    assert len(evergreen_qs) >= 4
+    for q in evergreen_qs:
+        assert "2026-05-01" not in q
+        assert "pushed:>=2026-05-27" in q
+
+    repos = extract_awesome_github_repos(
+        "- [A](https://github.com/org1/tool-a)\n- [B](https://github.com/org2/tool-b/tree/main)"
+    )
+    assert repos == ["org1/tool-a", "org2/tool-b"]
+
+
+async def test_trend_and_evergreen_collectors_retry_and_dedup(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "crawl.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/already-analyzed",
+            url="https://github.com/o/already-analyzed",
+            status="ANALYZED",
+        )
+    )
+
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "full_name": "o/already-analyzed",
+                        "html_url": "https://github.com/o/already-analyzed",
+                        "default_branch": "main",
+                        "stargazers_count": 3500,
+                        "forks_count": 200,
+                        "language": "Python",
+                    },
+                    {
+                        "full_name": "o/new-proven-part",
+                        "html_url": "https://github.com/o/new-proven-part",
+                        "default_branch": "main",
+                        "stargazers_count": 4200,
+                        "forks_count": 310,
+                        "language": "TypeScript",
+                    },
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    trend = TrendCollector(db=db, transport=transport, max_backoff_seconds=0.01)
+    queued_t1 = await trend.collect(limit=10)
+    assert "o/new-proven-part" in queued_t1
+    assert "o/already-analyzed" not in queued_t1
+    saved = db.get_part("o/new-proven-part")
+    assert saved is not None
+    assert saved.status == "PENDING"
+    assert saved.priority == "P1"
+
+    evergreen = EvergreenCollector(db=db, transport=transport, max_backoff_seconds=0.01)
+    queued_t2 = await evergreen.collect(limit=10)
+    assert isinstance(queued_t2, list)
+
+
+def test_migrate_vault_seed_priorities_and_idempotency(tmp_path: Path) -> None:
+    vault_db = tmp_path / "vault.db"
+    conn = sqlite3.connect(vault_db)
+    conn.execute(
+        """
+        CREATE TABLE repos (
+            repo_full_name TEXT PRIMARY KEY,
+            url TEXT,
+            total_stars INTEGER,
+            language TEXT,
+            status TEXT,
+            problem_solved TEXT
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO repos VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("o/archived", "https://github.com/o/archived", 5000, "Python", "ARCHIVED", "good"),
+            ("o/notified", "https://github.com/o/notified", 2500, "TypeScript", "NOTIFIED", "ok"),
+            ("o/low-star", "https://github.com/o/low-star", 300, "Python", "NOTIFIED", "low"),
+            ("o/ignored", "https://github.com/o/ignored", 9000, "Go", "IGNORED", "skip"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    catalog = CatalogDB(tmp_path / "catalog.db")
+    catalog.initialize()
+    catalog.upsert_part(
+        PartRecord(
+            repo_id="o/archived",
+            url="https://github.com/o/archived",
+            status="ANALYZED",
+        )
+    )
+
+    stats = migrate_vault_seed(vault_db, catalog, min_stars=1000)
+    assert stats.migrated == 1
+    assert stats.skipped_existing == 1
+    assert stats.skipped_low_stars == 1
+    assert catalog.get_part("o/notified") is not None
+    assert catalog.get_part("o/notified").priority == "P1"  # type: ignore[union-attr]
+    assert catalog.get_part("o/low-star") is None
+
+
+async def test_self_healing_worker_priority_retry_and_provisional_upgrade(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "heal.db")
+    db.initialize()
+
+    db.upsert_part(
+        PartRecord(repo_id="o/p2", url="https://github.com/o/p2", priority="P2", status="PENDING")
+    )
+    db.upsert_part(
+        PartRecord(repo_id="o/p0", url="https://github.com/o/p0", priority="P0", status="PENDING")
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/fail-item",
+            url="https://github.com/o/fail-item",
+            priority="P1",
+            status="PENDING",
+            retry_count=2,
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/prov",
+            url="https://github.com/o/prov",
+            status="ANALYZED",
+            is_provisional=True,
+            static_metrics=StaticMetrics(stars=3000, main_language="Python"),
+            component_type="Code_Tool",
+            taxonomy_l2="ai_coding_dev.codebase_analysis",
+            scores=RubricScores(
+                quality=3.5, performance=3.5, trend=3.5, compatibility=3.5,
+                maintenance=3.5, lightness=3.5, future_value=3.5,
+                total_score=3.5, confidence=0.8,
+            ),
+        )
+    )
+
+    call_order: list[str] = []
+
+    class _StubPipeline:
+        async def analyze(
+            self,
+            repo_id: str,
+            url: str,
+            *,
+            source_track: str = "manual",
+            priority: str = "P0",
+        ) -> PartRecord:
+            call_order.append(repo_id)
+            if repo_id == "o/fail-item":
+                raise RuntimeError("transient 502")
+            updated = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                source_track=source_track,  # type: ignore[arg-type]
+                priority=priority,  # type: ignore[arg-type]
+                status="ANALYZED",
+                is_provisional=False,
+                analyzed_by="gemini-decision-1",
+            )
+            db.upsert_part(updated)
+            return updated
+
+    worker = SelfHealingWorker(db=db, pipeline=_StubPipeline())  # type: ignore[arg-type]
+    pending_res = await worker.process_pending_queue(limit=5)
+    assert call_order[:2] == ["o/p0", "o/fail-item"]
+    assert pending_res.succeeded == 2
+    assert pending_res.failed_permanent == 1
+    assert db.get_part("o/fail-item").status == "FAILED"  # type: ignore[union-attr]
+
+    heal_res = await worker.heal_provisional_parts(limit=5)
+    assert heal_res.upgraded == 1
+    assert db.get_part("o/prov").is_provisional is False  # type: ignore[union-attr]

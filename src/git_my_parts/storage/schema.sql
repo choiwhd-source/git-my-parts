@@ -1,0 +1,127 @@
+CREATE TABLE IF NOT EXISTS parts_catalog (
+    repo_id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    source_track TEXT NOT NULL CHECK(source_track IN ('trend', 'evergreen', 'manual')),
+    priority TEXT NOT NULL CHECK(priority IN ('P0', 'P1', 'P2')) DEFAULT 'P1',
+    status TEXT NOT NULL CHECK(status IN ('PENDING', 'ANALYZED', 'SKIPPED', 'FAILED')) DEFAULT 'PENDING',
+    last_commit_sha TEXT DEFAULT '',
+
+    stars INTEGER DEFAULT 0,
+    forks INTEGER DEFAULT 0,
+    main_language TEXT DEFAULT 'Unknown',
+    dependency_weight INTEGER DEFAULT 3 CHECK(dependency_weight BETWEEN 1 AND 5),
+    dependency_summary TEXT DEFAULT '',
+    has_tests INTEGER DEFAULT 0,
+
+    is_valuable_prob REAL DEFAULT 0.0,
+    is_standalone_component INTEGER DEFAULT 0,
+    has_mcp_support INTEGER DEFAULT 0,
+    has_reusable_prompts INTEGER DEFAULT 0,
+    component_type TEXT DEFAULT 'Code_Tool' CHECK(
+        component_type IN ('Code_Tool', 'MCP_Server', 'Prompt_Skill', 'Planning_Spec_Workflow')
+    ),
+    taxonomy_l1 TEXT DEFAULT '',
+    taxonomy_l2 TEXT DEFAULT '',
+
+    score_quality REAL DEFAULT 0.0,
+    score_performance REAL DEFAULT 0.0,
+    score_trend REAL DEFAULT 0.0,
+    score_compatibility REAL DEFAULT 0.0,
+    score_maintenance REAL DEFAULT 0.0,
+    score_lightness REAL DEFAULT 0.0,
+    score_future_value REAL DEFAULT 0.0,
+    total_score REAL DEFAULT 0.0,
+    confidence REAL DEFAULT 0.0,
+
+    core_code_paths_json TEXT DEFAULT '[]',
+    core_prompt_paths_json TEXT DEFAULT '[]',
+    core_spec_paths_json TEXT DEFAULT '[]',
+
+    one_line_pitch TEXT DEFAULT '',
+    problem_solved TEXT DEFAULT '',
+    key_features_json TEXT DEFAULT '[]',
+
+    embedding_blob BLOB DEFAULT NULL,
+    primary_repo_id TEXT DEFAULT NULL,
+    drop_stage TEXT DEFAULT NULL CHECK(
+        drop_stage IS NULL OR drop_stage IN ('STAGE_2_STATIC', 'STAGE_3_DECISION')
+    ),
+    drop_reason TEXT DEFAULT '',
+    use_count INTEGER DEFAULT 0,
+    last_used_at TIMESTAMP DEFAULT NULL,
+    analyzed_by TEXT DEFAULT '',
+    is_provisional INTEGER DEFAULT 0,
+    needs_review INTEGER DEFAULT 0,
+    retry_count INTEGER DEFAULT 0,
+    next_retry_at TIMESTAMP DEFAULT NULL,
+    error_message TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_parts_status_priority ON parts_catalog(status, priority);
+CREATE INDEX IF NOT EXISTS idx_parts_component_type ON parts_catalog(component_type);
+CREATE INDEX IF NOT EXISTS idx_parts_taxonomy ON parts_catalog(taxonomy_l1, taxonomy_l2);
+CREATE INDEX IF NOT EXISTS idx_parts_total_score ON parts_catalog(total_score DESC);
+CREATE INDEX IF NOT EXISTS idx_parts_primary ON parts_catalog(primary_repo_id);
+CREATE INDEX IF NOT EXISTS idx_parts_use_count ON parts_catalog(use_count DESC) WHERE use_count > 0;
+CREATE INDEX IF NOT EXISTS idx_parts_provisional ON parts_catalog(is_provisional) WHERE is_provisional = 1;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS parts_fts USING fts5(
+    repo_id UNINDEXED,
+    one_line_pitch,
+    problem_solved,
+    key_features_json,
+    component_type,
+    taxonomy_l1,
+    taxonomy_l2,
+    main_language,
+    tokenize = 'unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS quota_usage (
+    usage_date TEXT NOT NULL,
+    model_tier TEXT NOT NULL CHECK(model_tier IN ('decision-1', 'flash-lite', 'flash', 'embedding')),
+    p0_calls INTEGER DEFAULT 0,
+    batch_calls INTEGER DEFAULT 0,
+    daily_limit INTEGER NOT NULL,
+    PRIMARY KEY (usage_date, model_tier)
+);
+
+CREATE TABLE IF NOT EXISTS missed_viral_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    miss_category TEXT NOT NULL CHECK(
+        miss_category IN (
+            'KEYWORD_BLIND_SPOT',
+            'STAR_VELOCITY_SHORTFALL',
+            'STAGE_2_FALSE_NEGATIVE',
+            'STAGE_3_FALSE_NEGATIVE',
+            'RECENT_VIRAL_TIMING'
+        )
+    ),
+    diagnostic_detail TEXT NOT NULL,
+    repo_topics_json TEXT DEFAULT '[]',
+    stars_at_discovery INTEGER DEFAULT 0,
+    recovered_total_score REAL DEFAULT 0.0,
+    reported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_missed_category ON missed_viral_logs(miss_category);
+
+CREATE TABLE IF NOT EXISTS dynamic_keywords (
+    keyword TEXT PRIMARY KEY,
+    track_target TEXT NOT NULL DEFAULT 'track1' CHECK(track_target IN ('track1', 'track2', 'both')),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    added_source TEXT DEFAULT 'manual',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS system_config (
+    config_key TEXT PRIMARY KEY,
+    config_value TEXT NOT NULL,
+    updated_source TEXT DEFAULT 'seed',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

@@ -1,0 +1,204 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from git_my_parts.models import (
+    MissedViralLog,
+    PartRecord,
+    RubricScores,
+    StaticMetrics,
+)
+from git_my_parts.storage.db import CatalogDB
+
+
+def _make_part(
+    repo_id: str = "owner/demo-part",
+    status: str = "ANALYZED",
+    pitch: str = "Fast PDF table parser in Python",
+    embedding_blob: bytes | None = b"\x00\x00\x80\x3f",
+) -> PartRecord:
+    return PartRecord(
+        repo_id=repo_id,
+        url=f"https://github.com/{repo_id}",
+        default_branch="main",
+        source_track="trend",
+        priority="P1",
+        status=status,  # type: ignore[arg-type]
+        last_commit_sha="abc123def",
+        static_metrics=StaticMetrics(
+            stars=420,
+            forks=35,
+            main_language="Python",
+            dependency_weight=2,
+            dependency_summary="4 packages (lightweight)",
+            has_tests=True,
+        ),
+        is_valuable_prob=0.91,
+        is_standalone_component=True,
+        has_mcp_support=False,
+        has_reusable_prompts=True,
+        component_type="Code_Tool",
+        taxonomy_l1="Data_RAG_Utility",
+        taxonomy_l2="data_rag_utility.doc_pdf_parsing",
+        scores=RubricScores(
+            quality=4.4,
+            performance=4.3,
+            trend=4.1,
+            compatibility=4.5,
+            maintenance=4.6,
+            lightness=4.0,
+            future_value=4.2,
+            total_score=4.3,
+            confidence=0.89,
+        ),
+        core_code_paths=["src/parser.py"],
+        core_prompt_paths=["prompts/extract.md"],
+        core_spec_paths=["docs/SPEC.md"],
+        one_line_pitch=pitch,
+        problem_solved="Extracts structured markdown tables from PDFs without GPU.",
+        key_features=["PDF", "markdown", "table parser"],
+        embedding_blob=embedding_blob,
+        analyzed_by="gemini-decision-1",
+    )
+
+
+def test_initialize_pragmas_tables_and_idempotency(tmp_path: Path) -> None:
+    db_path = tmp_path / "catalog.db"
+    db = CatalogDB(db_path=db_path, busy_timeout_ms=5000)
+    db.initialize()
+    db.set_config("threshold.is_valuable.default", "0.75", source="manual")
+    # Re-initializing must be idempotent and preserve existing config overrides.
+    db.initialize()
+
+    with db.connect() as conn:
+        journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+
+    assert str(journal).lower() == "wal"
+    assert timeout == 5000
+    assert fk == 1
+    assert {
+        "parts_catalog",
+        "parts_fts",
+        "quota_usage",
+        "missed_viral_logs",
+        "dynamic_keywords",
+        "system_config",
+    }.issubset(tables)
+    assert db.get_config("threshold.is_valuable.default") == "0.75"
+
+
+def test_upsert_get_and_fts_sync_integrity(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    part1 = _make_part(pitch="Initial PDF parser pitch")
+    db.upsert_part(part1)
+    loaded = db.get_part("owner/demo-part")
+    assert loaded is not None
+    assert loaded.core_code_paths == ["src/parser.py"]
+    assert loaded.embedding_blob == b"\x00\x00\x80\x3f"
+    assert loaded.taxonomy_l1 == "Data_RAG_Utility"
+
+    # Re-upsert same repo_id with updated pitch must not duplicate FTS rows.
+    part2 = _make_part(pitch="Updated ultra-fast PDF parser pitch")
+    db.upsert_part(part2)
+    with db.connect() as conn:
+        fts_rows = conn.execute(
+            "SELECT one_line_pitch FROM parts_fts WHERE repo_id = ?",
+            ("owner/demo-part",),
+        ).fetchall()
+    assert len(fts_rows) == 1
+    assert fts_rows[0][0] == "Updated ultra-fast PDF parser pitch"
+
+    # Transitioning to SKIPPED must remove the entry from parts_fts.
+    skipped = _make_part(status="SKIPPED")
+    db.upsert_part(skipped)
+    with db.connect() as conn:
+        fts_count = conn.execute(
+            "SELECT COUNT(*) FROM parts_fts WHERE repo_id = ?",
+            ("owner/demo-part",),
+        ).fetchone()[0]
+    assert fts_count == 0
+
+
+def test_increment_use_count(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    db.upsert_part(_make_part())
+
+    assert db.increment_use_count("owner/demo-part") is True
+    assert db.increment_use_count("owner/demo-part") is True
+    assert db.increment_use_count("owner/nonexistent") is False
+
+    loaded = db.get_part("owner/demo-part")
+    assert loaded is not None
+    assert loaded.use_count == 2
+    assert loaded.last_used_at is not None
+
+
+def test_quota_missed_logs_config_and_keywords(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    db.record_quota_call("2026-11-23", "decision-1", daily_limit=100, is_p0=True)
+    db.record_quota_call("2026-11-23", "decision-1", daily_limit=100, is_p0=False)
+    db.record_quota_call("2026-11-23", "embedding", daily_limit=1500, is_p0=False)
+
+    q_dec = db.get_quota_usage("2026-11-23", "decision-1")
+    q_emb = db.get_quota_usage("2026-11-23", "embedding")
+    assert q_dec is not None
+    assert q_dec.p0_calls == 1
+    assert q_dec.batch_calls == 1
+    assert q_emb is not None
+    assert q_emb.batch_calls == 1
+
+    log_id = db.log_missed_viral(
+        MissedViralLog(
+            repo_id="owner/missed-repo",
+            url="https://github.com/owner/missed-repo",
+            miss_category="KEYWORD_BLIND_SPOT",
+            diagnostic_detail="Missing topic: a2a",
+            repo_topics=["a2a", "agent"],
+            stars_at_discovery=640,
+            recovered_total_score=4.48,
+        )
+    )
+    assert log_id >= 1
+
+    db.add_keyword("a2a", track_target="track1", source="self_audit")
+    db.add_keyword("evergreen-only", track_target="track2", source="manual")
+    track1_kw = db.get_active_keywords("track1")
+    track2_kw = db.get_active_keywords("track2")
+    assert "a2a" in track1_kw
+    assert "evergreen-only" not in track1_kw
+    assert "evergreen-only" in track2_kw
+
+
+def test_sqlite_check_constraints_enforced(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    with db.connect() as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO quota_usage (usage_date, model_tier, daily_limit)
+                VALUES ('2026-11-23', 'invalid-tier', 100)
+                """
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO parts_catalog (repo_id, url, source_track, dependency_weight)
+                VALUES ('o/r', 'https://github.com/o/r', 'trend', 6)
+                """
+            )

@@ -1,0 +1,101 @@
+{
+  "corpus": [
+    {
+      "repo_id": "o/pdf-lite",
+      "component_type": "Code_Tool",
+      "taxonomy_l1": "Data_RAG_Utility",
+      "taxonomy_l2": "data_rag_utility.doc_pdf_parsing",
+      "language": "Python",
+      "dep_weight": 1,
+      "has_mcp": true,
+      "has_prompts": false,
+      "pitch": "GPU 없는 초경량 PDF 표 마크다운 추출 파서",
+      "features": ["PDF", "표 추출", "markdown", "FastMCP", "zero-GPU"],
+      "vec": [0.95, 0.25, 0.0, 0.0],
+      "total_score": 4.5
+    },
+    {
+      "repo_id": "o/pdf-lite-clone",
+      "component_type": "Code_Tool",
+      "taxonomy_l1": "Data_RAG_Utility",
+      "taxonomy_l2": "data_rag_utility.doc_pdf_parsing",
+      "language": "Python",
+      "dep_weight": 1,
+      "has_mcp": false,
+      "has_prompts": false,
+      "pitch": "가벼운 파이썬 PDF 표 마크다운 변환기",
+      "features": ["PDF", "markdown", "parser"],
+      "vec": [0.94, 0.28, 0.0, 0.0],
+      "total_score": 4.0,
+      "duplicate_of": "o/pdf-lite"
+    },
+    {
+      "repo_id": "o/sdd-prd",
+      "component_type": "Planning_Spec_Workflow",
+      "taxonomy_l1": "AI_Coding_Dev",
+      "taxonomy_l2": "ai_coding_dev.planning_spec_sdd",
+      "language": "Markdown",
+      "dep_weight": 1,
+      "has_mcp": false,
+      "has_prompts": true,
+      "pitch": "실무 프로젝트 PRD 생성 및 스펙 주도 개발(SDD) 워크플로우 템플릿",
+      "features": ["PRD", "SDD", "architecture", "CLAUDE.md"],
+      "vec": [0.0, 0.98, 0.15, 0.0],
+      "total_score": 4.6
+    },
+    {
+      "repo_id": "o/ts-browser-mcp",
+      "component_type": "MCP_Server",
+      "taxonomy_l1": "Data_RAG_Utility",
+      "taxonomy_l2": "data_rag_utility.web_crawl_browser",
+      "language": "TypeScript",
+      "dep_weight": 3,
+      "has_mcp": true,
+      "has_prompts": false,
+      "pitch": "Playwright 기반 웹 크롤링 및 브라우저 제어 MCP 서버",
+      "features": ["Playwright", "browser", "MCP", "web crawl"],
+      "vec": [0.0, 0.1, 0.99, 0.0],
+      "total_score": 4.3
+    },
+    {
+      "repo_id": "o/sqlite-vec-mem",
+      "component_type": "Code_Tool",
+      "taxonomy_l1": "Data_RAG_Utility",
+      "taxonomy_l2": "data_rag_utility.memory_vector_search",
+      "language": "Python",
+      "dep_weight": 2,
+      "has_mcp": false,
+      "has_prompts": false,
+      "pitch": "1GB RAM 서버용 SQLite FTS5 및 경량 벡터 하이브리드 검색 엔진",
+      "features": ["SQLite", "FTS5", "vector search", "BM25"],
+      "vec": [0.15, 0.0, 0.0, 0.98],
+      "total_score": 4.7
+    }
+  ],
+  "queries": [
+    {
+      "query": "GPU 없는 빠른 PDF 표 마크다운 추출 파서",
+      "query_vec": [0.96, 0.22, 0.0, 0.0],
+      "expected_top_id": "o/pdf-lite",
+      "filters": {"sort_preference": "lightweight"}
+    },
+    {
+      "query": "기획서 PRD 스펙 주도 개발 템플릿",
+      "query_vec": [0.0, 0.99, 0.1, 0.0],
+      "expected_top_id": "o/sdd-prd",
+      "filters": {"component_type": "Planning_Spec_Workflow"}
+    },
+    {
+      "query": "Playwright 브라우저 제어 MCP 서버",
+      "query_vec": [0.0, 0.05, 0.99, 0.0],
+      "expected_top_id": "o/ts-browser-mcp",
+      "filters": {"only_mcp": true}
+    },
+    {
+      "query": "SQLite FTS5 벡터 하이브리드 검색",
+      "query_vec": [0.1, 0.0, 0.0, 0.99],
+      "expected_top_id": "o/sqlite-vec-mem",
+      "filters": {}
+    }
+  ]
+}

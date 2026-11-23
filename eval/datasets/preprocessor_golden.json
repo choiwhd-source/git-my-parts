@@ -1,0 +1,81 @@
+[
+  {
+    "name": "multilingual_noisy_mcp",
+    "repo_id": "owner/fastmcp-pdf",
+    "archived": false,
+    "is_template": false,
+    "readme_text": "<div align=\"center\"><img src=\"logo.png\" /></div>\n[![CI](https://img.shields.io/badge/ci-pass-brightgreen)](https://ci.example.com)\n[![PyPI](https://img.shields.io/badge/pypi-1.0-blue)](https://pypi.org)\n\n# FastMCP PDF Parser\n\nFast, zero-GPU PDF table to Markdown parser for Python and MCP agents.\n\n## Quickstart\n```bash\nuv add fastmcp-pdf\n```\n\n## 中文文档\n这是一个纯Python编写的无需GPU的高速PDF表格解析器，支持将复杂PDF文档转换为结构化Markdown格式，并原生支持FastMCP协议接入各类AI编程助手。\n提供命令行工具与Python SDK，依赖极其轻量，适合个人开发者与智能体工作流直接集成。请参考英文文档获取最新安装步骤与API参数说明，支持批量处理与本地缓存加速功能。\n\n## 日本語ドキュメント\nこれはGPU不要の高速PDFテーブルパーサーであり、複雑なPDFを構造化Markdownに変換し、FastMCPプロトコルをネイティブサポートしています。軽量な依存関係で簡単に統合できます。\n\n## Contributors\nThanks to everyone!\n- alice\n- bob\n- charlie\n\n## Star History\n[![Star History Chart](https://api.star-history.com/svg?repos=owner/fastmcp-pdf)](https://star-history.com)\n\n## License\nMIT License Copyright (c) 2026 All rights reserved. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files.\n",
+    "tree_entries": [
+      {"path": "src/server.py", "size": 1200},
+      {"path": "README.md", "size": 900}
+    ],
+    "manifest_name": "pyproject.toml",
+    "manifest_content": "[project]\ndependencies = [\"fastmcp>=2.0\", \"pypdf>=4.0\"]\n",
+    "expected_is_pure_awesome": false,
+    "expected_dropped": false,
+    "expected_keywords": ["FastMCP PDF Parser", "zero-GPU", "uv add fastmcp-pdf"]
+  },
+  {
+    "name": "pure_awesome_list",
+    "repo_id": "owner/awesome-ai-tools",
+    "archived": false,
+    "is_template": false,
+    "readme_text": "# Awesome AI Tools\n- [Tool 1](https://github.com/a/b)\n- [Tool 2](https://github.com/c/d)\n- [Tool 3](https://github.com/e/f)\n- [Tool 4](https://github.com/g/h)\n- [Tool 5](https://github.com/i/j)\n- [Tool 6](https://github.com/k/l)\n",
+    "tree_entries": [
+      {"path": "README.md", "size": 400},
+      {"path": "LICENSE", "size": 1000}
+    ],
+    "expected_is_pure_awesome": true,
+    "expected_dropped": true,
+    "expected_keywords": []
+  },
+  {
+    "name": "internal_toc_spec_template",
+    "repo_id": "owner/sdd-blueprint",
+    "archived": false,
+    "is_template": true,
+    "readme_text": "<div align=\"center\"><img src=\"banner.png\" width=\"600\" /></div>\n[![Stars](https://img.shields.io/badge/stars-2500-gold)](https://github.com)\n[![Docs](https://img.shields.io/badge/docs-ready-blue)](https://docs.example.com)\n\n# Spec-Driven Development Blueprint\n\nStructured PRD, ADR, and AI agent workflow templates for reliable software delivery.\n\n## Usage\nCopy `.claude/CLAUDE.md` and `specs/PRD_TEMPLATE.md` into your project.\n\n- [PRD Template](./specs/PRD_TEMPLATE.md)\n- [ADR Template](./templates/ADR_TEMPLATE.md)\n- [Claude Rules](https://github.com/owner/sdd-blueprint/blob/main/.claude/CLAUDE.md)\n- [External Inspiration](https://github.com/other/ref)\n\n## 中文说明\n这是一个面向AI编程智能体的规范驱动开发蓝图模板库，包含PRD模板、架构决策记录(ADR)模板以及Claude Code工作流规则，帮助团队在编码前完成高质量的需求拆解与架构设计。\n\n## Contributors\nThanks to @alice @bob @carol @dave @eve for contributing templates and workflow rules!\n\n## Star History\n[![Star History Chart](https://api.star-history.com/svg?repos=owner/sdd-blueprint)](https://star-history.com)\n\n## License\nApache-2.0 License. Licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this file except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.\n",
+    "tree_entries": [
+      {"path": "README.md", "size": 500},
+      {"path": "specs/PRD_TEMPLATE.md", "size": 1500},
+      {"path": "templates/ADR_TEMPLATE.md", "size": 1200},
+      {"path": ".claude/CLAUDE.md", "size": 1100}
+    ],
+    "expected_is_pure_awesome": false,
+    "expected_dropped": false,
+    "expected_keywords": ["Spec-Driven Development Blueprint", "PRD_TEMPLATE.md", "CLAUDE.md"]
+  },
+  {
+    "name": "heavy_ml_large_repo",
+    "repo_id": "owner/ml-agent-suite",
+    "archived": false,
+    "is_template": false,
+    "readme_text": "<div align=\"center\"><h1>ML Agent Suite</h1><img src=\"arch.png\" /></div>\n[![Build](https://img.shields.io/badge/build-passing-green)](https://ci.example.com)\n[![Python](https://img.shields.io/badge/python-3.11+-blue)](https://python.org)\n\nMulti-agent orchestration framework with browser automation and local CUDA inference.\n\n## Quickstart\nRun `python -m ml_agent.cli` to start the orchestrator.\n\n## 中文\n这是一个多智能体编排框架，支持浏览器自动化和本地CUDA推理，提供完整的任务规划、工具调用与自动化测试流水线能力。\n\n## 日本語\nこれはブラウザ自動化とローカルCUDA推論をサポートするマルチエージェントオーケストレーションフレームワークです。\n\n## Contributors\n- dev1\n- dev2\n- dev3\n\n## Star History\n[![Star History](https://api.star-history.com/svg?repos=owner/ml-agent-suite)](https://star-history.com)\n\n## License\nMIT License Copyright (c) 2026 Permission is hereby granted, free of charge, to any person obtaining a copy of this software.\n",
+    "tree_entries": [
+      {"path": "src/main.py", "size": 2000},
+      {"path": "src/agent_core.py", "size": 1800},
+      {"path": "prompts/system.md", "size": 900},
+      {"path": "node_modules/x/y.js", "size": 5000},
+      {"path": "assets/demo.png", "size": 8000}
+    ],
+    "manifest_name": "requirements.txt",
+    "manifest_content": "torch==2.3.0\nplaywright>=1.40\nlangchain>=0.2\nhttpx\n",
+    "expected_is_pure_awesome": false,
+    "expected_dropped": false,
+    "expected_keywords": ["ML Agent Suite", "python -m ml_agent.cli"]
+  },
+  {
+    "name": "korean_mixed_guide",
+    "repo_id": "owner/kor-prompt-kit",
+    "archived": false,
+    "is_template": false,
+    "readme_text": "[![Stars](https://img.shields.io/badge/stars-500-yellow)](https://github.com)\n\n# Korean Prompt Kit\n\n실무 개발자와 AI 코딩 에이전트를 위한 한국어 PRD 및 코드 리뷰 프롬프트 모음집입니다.\n\n## 사용법\n`prompts/code_review.md` 파일을 프로젝트에 복사해 사용하세요.\n\n## 日本語\nこれは開発者とAIコーディングエージェントのための日本語プロンプト集です。コピーしてすぐ使えます。\n\n## Changelog\n- v1.0.0 Initial release\n- v1.1.0 Added PRD prompt\n",
+    "tree_entries": [
+      {"path": "prompts/code_review.md", "size": 1100},
+      {"path": "prompts/prd_architect.md", "size": 1400}
+    ],
+    "expected_is_pure_awesome": false,
+    "expected_dropped": false,
+    "expected_keywords": ["Korean Prompt Kit", "한국어 PRD", "prompts/code_review.md"]
+  }
+]

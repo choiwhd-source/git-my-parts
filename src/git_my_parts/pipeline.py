@@ -1,0 +1,312 @@
+"""End-to-end repository analysis pipeline (GitHub -> Preprocess -> Score -> Summarize -> DB)."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from google import genai
+
+from git_my_parts.collector.preprocessor import (
+    DEFAULT_MIN_STARS,
+    MANIFEST_FILENAMES,
+    NICHE_MIN_STARS,
+    NICHE_TOPICS,
+    PRIORITY_ROOT_DIRS,
+    TreeEntry,
+    preprocess_repository,
+)
+from git_my_parts.models import PartRecord, Priority, SourceTrack
+from git_my_parts.scorer.decision_scorer import (
+    FallbackJsonScorer,
+    GeminiDecisionScorer,
+)
+from git_my_parts.scorer.fallback_chain import FallbackChainRouter
+from git_my_parts.scorer.summarizer import (
+    GeminiSummaryBackend,
+    SummaryGenerator,
+    should_summarize,
+)
+from git_my_parts.storage.db import CatalogDB
+from git_my_parts.storage.dedup_grouper import assign_dedup_group
+from git_my_parts.storage.hybrid_search import vector_to_blob
+
+
+class GeminiEmbedder:
+    """Async dense embedding generator using gemini-embedding-001."""
+
+    def __init__(self, client: Any, model_name: str = "gemini-embedding-001") -> None:
+        self.client = client
+        self.model_name = model_name
+
+    async def embed(self, text: str) -> list[float] | None:
+        """Return embedding vector for text, or None if unavailable."""
+        cleaned = text.strip()
+        if not cleaned:
+            return None
+        try:
+            resp = await self.client.aio.models.embed_content(
+                model=self.model_name,
+                contents=cleaned,
+            )
+            embeddings = getattr(resp, "embeddings", None) or []
+            if not embeddings:
+                return None
+            return [float(x) for x in embeddings[0].values]
+        except Exception:
+            return None
+
+
+class RepoPipeline:
+    """Orchestrates full single-repository ingestion, scoring, and indexing."""
+
+    def __init__(
+        self,
+        db: CatalogDB,
+        *,
+        gemini_api_key: str,
+        github_token: str = "",
+    ) -> None:
+        self.db = db
+        self.github_token = github_token
+        self.genai_client = genai.Client(api_key=gemini_api_key)
+        self.embedder = GeminiEmbedder(self.genai_client)
+        self.router = FallbackChainRouter(
+            db=db,
+            tier1=GeminiDecisionScorer(self.genai_client, "gemini-decision-1"),
+            tier2=FallbackJsonScorer(self.genai_client, "gemini-3.5-flash-lite"),
+            tier3=FallbackJsonScorer(self.genai_client, "gemini-3.5-flash"),
+        )
+        self.summarizer = SummaryGenerator(
+            backend=GeminiSummaryBackend(self.genai_client, "gemini-3.5-flash-lite")
+        )
+
+    async def _fetch_github_bundle(self, repo_id: str) -> dict[str, Any]:
+        headers = {"User-Agent": "git-my-parts-pipeline"}
+        if self.github_token:
+            headers["Authorization"] = f"Bearer {self.github_token}"
+
+        async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
+            meta_resp = await client.get(f"https://api.github.com/repos/{repo_id}")
+            meta_resp.raise_for_status()
+            meta = meta_resp.json()
+            branch = str(meta.get("default_branch", "main"))
+
+            tree_resp = await client.get(
+                f"https://api.github.com/repos/{repo_id}/git/trees/{branch}?recursive=1"
+            )
+            commit_sha = branch
+            entries: list[TreeEntry] = []
+            if tree_resp.status_code == 200:
+                tree_data = tree_resp.json()
+                commit_sha = str(tree_data.get("sha", branch))
+                if tree_data.get("truncated"):
+                    entries = await self._fetch_truncated_fallback(client, repo_id, branch)
+                else:
+                    entries = [
+                        TreeEntry(path=item["path"], size=int(item.get("size", 0)))
+                        for item in tree_data.get("tree", [])
+                        if item.get("type") == "blob"
+                    ]
+
+            readme_text = ""
+            for readme_name in ("README.md", "readme.md", "README.rst"):
+                r_resp = await client.get(
+                    f"https://raw.githubusercontent.com/{repo_id}/{branch}/{readme_name}"
+                )
+                if r_resp.status_code == 200:
+                    readme_text = r_resp.text
+                    break
+
+            manifest_name: str | None = None
+            manifest_content: str | None = None
+            path_set = {e.path for e in entries}
+            for cand in MANIFEST_FILENAMES:
+                if cand in path_set:
+                    m_resp = await client.get(
+                        f"https://raw.githubusercontent.com/{repo_id}/{branch}/{cand}"
+                    )
+                    if m_resp.status_code == 200:
+                        manifest_name = cand
+                        manifest_content = m_resp.text
+                        break
+
+        return {
+            "meta": meta,
+            "branch": branch,
+            "commit_sha": commit_sha,
+            "entries": entries,
+            "readme_text": readme_text,
+            "manifest_name": manifest_name,
+            "manifest_content": manifest_content,
+        }
+
+    @staticmethod
+    async def _fetch_truncated_fallback(
+        client: httpx.AsyncClient,
+        repo_id: str,
+        branch: str,
+    ) -> list[TreeEntry]:
+        entries: list[TreeEntry] = []
+        root_resp = await client.get(f"https://api.github.com/repos/{repo_id}/git/trees/{branch}")
+        if root_resp.status_code != 200:
+            return entries
+        for item in root_resp.json().get("tree", []):
+            if item.get("type") == "blob":
+                entries.append(TreeEntry(path=item["path"], size=int(item.get("size", 0))))
+            elif item.get("type") == "tree" and f"{item['path']}/" in PRIORITY_ROOT_DIRS:
+                sub_resp = await client.get(
+                    f"https://api.github.com/repos/{repo_id}/git/trees/{item['sha']}?recursive=1"
+                )
+                if sub_resp.status_code == 200:
+                    prefix = item["path"]
+                    for sub in sub_resp.json().get("tree", []):
+                        if sub.get("type") == "blob":
+                            entries.append(
+                                TreeEntry(
+                                    path=f"{prefix}/{sub['path']}",
+                                    size=int(sub.get("size", 0)),
+                                )
+                            )
+        return entries
+
+    async def analyze(
+        self,
+        repo_id: str,
+        url: str,
+        *,
+        source_track: SourceTrack = "manual",
+        priority: Priority = "P0",
+    ) -> PartRecord:
+        """Run full E2E pipeline for repo_id and persist into CatalogDB."""
+        bundle = await self._fetch_github_bundle(repo_id)
+        meta = bundle["meta"]
+        now = datetime.now(tz=UTC)
+        pushed_at = datetime.fromisoformat(meta["pushed_at"].replace("Z", "+00:00"))
+        created_at = datetime.fromisoformat(meta["created_at"].replace("Z", "+00:00"))
+
+        topics_lower = {str(t).lower() for t in meta.get("topics", [])}
+        desc_lower = str(meta.get("description") or "").lower()
+        is_niche = bool(topics_lower & NICHE_TOPICS) or any(t in desc_lower for t in NICHE_TOPICS)
+        min_stars = 0
+        if source_track != "manual":
+            min_stars = int(
+                self.db.get_config("gate.min_stars.niche", str(NICHE_MIN_STARS)) or NICHE_MIN_STARS
+                if is_niche
+                else self.db.get_config("gate.min_stars.default", str(DEFAULT_MIN_STARS))
+                or DEFAULT_MIN_STARS
+            )
+
+        pre = preprocess_repository(
+            repo_id=repo_id,
+            readme_text=bundle["readme_text"],
+            tree_entries=bundle["entries"],
+            archived=bool(meta.get("archived", False)),
+            is_template=bool(meta.get("is_template", False)),
+            source_track=source_track,
+            min_stars=min_stars,
+            manifest_name=bundle["manifest_name"],
+            manifest_content=bundle["manifest_content"],
+            stars=int(meta.get("stargazers_count", 0)),
+            forks=int(meta.get("forks_count", 0)),
+            main_language=str(meta.get("language") or "Unknown"),
+            pushed_days_ago=max(0, (now - pushed_at).days),
+            created_days_ago=max(1, (now - created_at).days),
+            open_issues_count=int(meta.get("open_issues_count", 0)),
+        )
+
+        if pre.dropped:
+            skipped = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                default_branch=bundle["branch"],
+                last_commit_sha=bundle["commit_sha"],
+                source_track=source_track,
+                priority=priority,
+                status="SKIPPED",
+                static_metrics=pre.static_metrics,
+                drop_stage="STAGE_2_STATIC",
+                drop_reason=pre.drop_reason,
+            )
+            self.db.upsert_part(skipped)
+            return skipped
+
+        outcome = await self.router.evaluate(
+            pre,
+            priority=priority,
+            source_track=source_track,
+        )
+        if outcome.status == "PENDING" or outcome.scores is None:
+            pending = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                default_branch=bundle["branch"],
+                last_commit_sha=bundle["commit_sha"],
+                source_track=source_track,
+                priority=priority,
+                status="PENDING",
+                static_metrics=pre.static_metrics,
+            )
+            self.db.upsert_part(pending)
+            return pending
+
+        one_line_pitch = ""
+        problem_solved = ""
+        key_features: list[str] = []
+        embedding_blob: bytes | None = None
+
+        if outcome.status == "ANALYZED" and should_summarize(
+            outcome.is_valuable_prob,
+            outcome.scores.total_score,
+            source_track,
+        ):
+            topics = [str(t) for t in meta.get("topics", [])]
+            summary = await self.summarizer.generate(
+                repo_id=repo_id,
+                sandboxed_readme=pre.sandboxed_readme,
+                description=str(meta.get("description") or ""),
+                topics=topics,
+                diet_readme_text=pre.diet_readme_text,
+            )
+            one_line_pitch = summary.one_line_pitch
+            problem_solved = summary.problem_solved
+            key_features = summary.key_features
+
+            embed_text = f"{one_line_pitch}\n{problem_solved}\n{' '.join(key_features)}"
+            vec = await self.embedder.embed(embed_text)
+            if vec is not None:
+                embedding_blob = vector_to_blob(vec)
+
+        record = PartRecord(
+            repo_id=repo_id,
+            url=url,
+            default_branch=bundle["branch"],
+            last_commit_sha=bundle["commit_sha"],
+            source_track=source_track,
+            priority=priority,
+            status=outcome.status,
+            static_metrics=pre.static_metrics,
+            is_valuable_prob=outcome.is_valuable_prob,
+            is_standalone_component=outcome.is_standalone_component,
+            has_mcp_support=outcome.has_mcp_support,
+            has_reusable_prompts=outcome.has_reusable_prompts,
+            component_type=outcome.component_type,
+            taxonomy_l1=outcome.taxonomy_l1,
+            taxonomy_l2=outcome.taxonomy_l2,
+            scores=outcome.scores,
+            core_code_paths=outcome.core_code_paths,
+            core_prompt_paths=outcome.core_prompt_paths,
+            core_spec_paths=outcome.core_spec_paths,
+            one_line_pitch=one_line_pitch,
+            problem_solved=problem_solved,
+            key_features=key_features,
+            embedding_blob=embedding_blob,
+            drop_stage=outcome.drop_stage,
+            drop_reason=outcome.drop_reason,
+            analyzed_by=outcome.analyzed_by,
+            is_provisional=outcome.is_provisional,
+            needs_review=outcome.needs_review,
+        )
+        self.db.upsert_part(record)
+        if record.status == "ANALYZED" and record.embedding_blob is not None:
+            assign_dedup_group(self.db, record.repo_id)
+        return self.db.get_part(record.repo_id) or record

@@ -1,0 +1,353 @@
+from pathlib import Path
+
+import pytest
+
+from git_my_parts.collector.preprocessor import PreprocessResult
+from git_my_parts.models import StaticMetrics
+from git_my_parts.scorer.decision_scorer import (
+    DecisionResult,
+    QuotaExhaustedError,
+    _parse_decisions_response,
+    build_decision_questions,
+)
+from git_my_parts.scorer.fact_scorer import compute_fact_scores
+from git_my_parts.scorer.fallback_chain import FallbackChainRouter
+from git_my_parts.scorer.rubric_blender import (
+    QualitativeScores,
+    blend_rubric_scores,
+    expected_score_from_probs,
+)
+from git_my_parts.scorer.summarizer import (
+    PartSummary,
+    SummaryGenerator,
+    should_summarize,
+    zero_token_fallback_summary,
+)
+from git_my_parts.storage.db import CatalogDB
+
+
+def test_compute_fact_scores_protects_non_code_parts_and_bounds() -> None:
+    metrics = StaticMetrics(
+        stars=1200,
+        forks=180,
+        main_language="Markdown",
+        dependency_weight=1,
+        pushed_days_ago=120,
+        created_days_ago=180,
+        open_issues_count=5,
+        has_releases=False,
+        has_tests=False,
+        has_ci=False,
+        has_license=True,
+        has_linter=False,
+        structured_template_count=3,
+        has_usage_guide_section=True,
+    )
+    code_fact = compute_fact_scores(metrics, "Code_Tool")
+    spec_fact = compute_fact_scores(metrics, "Planning_Spec_Workflow")
+
+    assert spec_fact.maintenance >= 4.0
+    assert spec_fact.maintenance > code_fact.maintenance
+    assert spec_fact.lightness == 5.0
+    assert spec_fact.base_quality >= 4.0
+    assert spec_fact.base_quality > code_fact.base_quality
+
+    extreme_low = StaticMetrics(
+        stars=0,
+        forks=0,
+        dependency_weight=5,
+        pushed_days_ago=999,
+        created_days_ago=0,
+    )
+    low_fact = compute_fact_scores(extreme_low, "Code_Tool")
+    for val in (low_fact.maintenance, low_fact.trend, low_fact.lightness, low_fact.base_quality):
+        assert 1.0 <= val <= 5.0
+
+    # Proven popularity: established 30k-star project outscores 1-day 100-star viral repo
+    established = compute_fact_scores(
+        StaticMetrics(stars=30000, forks=3000, created_days_ago=900, pushed_days_ago=5),
+        "Code_Tool",
+    )
+    flash_viral = compute_fact_scores(
+        StaticMetrics(stars=100, forks=5, created_days_ago=1, pushed_days_ago=0),
+        "Code_Tool",
+    )
+    assert established.trend > flash_viral.trend
+
+
+def test_rubric_blender_expected_value_and_hybrid_quality() -> None:
+    probs = {1: 0.0, 2: 0.1, 3: 0.2, 4: 0.5, 5: 0.2}
+    assert expected_score_from_probs(probs) == pytest.approx(3.80, abs=1e-4)
+
+    fact = compute_fact_scores(
+        StaticMetrics(
+            stars=500,
+            forks=60,
+            dependency_weight=2,
+            pushed_days_ago=10,
+            created_days_ago=60,
+            has_tests=True,
+            has_ci=True,
+            has_license=True,
+            has_linter=True,
+        ),
+        "Code_Tool",
+    )
+    qual = QualitativeScores(
+        arch_doc_quality=4.0,
+        performance=4.2,
+        compatibility=4.6,
+        future_value=4.4,
+        confidence=0.91,
+    )
+    blended = blend_rubric_scores(fact, qual)
+    expected_q = round(0.5 * fact.base_quality + 0.5 * 4.0, 2)
+    assert blended.quality == pytest.approx(expected_q, abs=0.01)
+    assert 1.0 <= blended.total_score <= 5.0
+    assert blended.confidence == pytest.approx(0.91, abs=1e-4)
+
+
+def test_build_decision_questions_short_circuits_known_flags_and_small_repos() -> None:
+    pre_small = PreprocessResult(
+        repo_id="o/small-mcp",
+        has_mcp_support=True,
+        has_reusable_prompts=True,
+        auto_assigned_paths=True,
+        candidate_paths=["server.py", "prompts/sys.md"],
+    )
+    q_small = build_decision_questions(pre_small)
+    assert "taxonomy_l2" in q_small
+    assert "taxonomy_l1" not in q_small
+    assert "has_mcp_support" not in q_small
+    assert "has_reusable_prompts" not in q_small
+    assert "core_code_file" not in q_small
+
+    pre_large = PreprocessResult(
+        repo_id="o/large-repo",
+        has_mcp_support=False,
+        has_reusable_prompts=False,
+        auto_assigned_paths=False,
+        candidate_paths=["a.py", "b.py", "c.py", "d.py"],
+    )
+    q_large = build_decision_questions(pre_large)
+    assert "has_mcp_support" in q_large
+    assert "has_reusable_prompts" in q_large
+    assert "core_code_file" in q_large
+    assert q_large["is_valuable"]["type"] == "noul"
+    assert q_large["taxonomy_l2"]["type"] == "choice"
+    assert q_large["performance"]["type"] == "score"
+
+
+def test_parse_decisions_response_scales_0_4_scores_and_extracts_top_k_paths() -> None:
+    pre = PreprocessResult(
+        repo_id="o/large",
+        auto_assigned_paths=False,
+        candidate_paths=["src/a.py", "src/b.py", "NONE"],
+    )
+    raw_resp = {
+        "answers": {
+            "is_valuable": {"noul": 0.91, "confidence": 0.91},
+            "is_standalone_component": {"noul": 0.85},
+            "component_type": {"choice": "MCP_Server"},
+            "taxonomy_l2": {"choice": "agent_mcp_skill.mcp_server_client"},
+            "arch_doc_quality": {"score": 3.5},
+            "performance": {"score": 3.0},
+            "compatibility": {"score": 4.0},
+            "future_value": {"score": 2.5},
+            "core_code_file": {"probabilities": {"src/b.py": 0.7, "src/a.py": 0.2, "NONE": 0.1}},
+        }
+    }
+    parsed = _parse_decisions_response(raw_resp, pre)
+    assert parsed.qualitative.arch_doc_quality == pytest.approx(4.5, abs=1e-4)
+    assert parsed.qualitative.performance == pytest.approx(4.0, abs=1e-4)
+    assert parsed.qualitative.compatibility == pytest.approx(5.0, abs=1e-4)
+    assert parsed.qualitative.future_value == pytest.approx(3.5, abs=1e-4)
+    assert parsed.core_code_paths == ["src/b.py", "src/a.py"]
+
+
+class _StubBackend:
+    def __init__(
+        self,
+        model_name: str,
+        result: DecisionResult | None = None,
+        raise_quota: bool = False,
+    ) -> None:
+        self.model_name = model_name
+        self.result = result
+        self.raise_quota = raise_quota
+        self.calls = 0
+
+    async def score(
+        self,
+        preprocessed: PreprocessResult,
+        questions: dict[str, dict[str, object]],
+    ) -> DecisionResult:
+        self.calls += 1
+        if self.raise_quota:
+            raise QuotaExhaustedError(f"{self.model_name} 429")
+        assert self.result is not None
+        return self.result
+
+
+def _sample_decision(
+    is_valuable_prob: float = 0.88,
+    component_type: str = "Code_Tool",
+    taxonomy_l2: str = "ai_coding_dev.codebase_analysis",
+) -> DecisionResult:
+    return DecisionResult(
+        is_valuable_prob=is_valuable_prob,
+        is_standalone_component=True,
+        has_mcp_support=False,
+        has_reusable_prompts=False,
+        component_type=component_type,  # type: ignore[arg-type]
+        taxonomy_l2=taxonomy_l2,
+        qualitative=QualitativeScores(
+            arch_doc_quality=4.2,
+            performance=4.1,
+            compatibility=4.3,
+            future_value=4.0,
+            confidence=0.88,
+        ),
+        core_code_paths=["src/main.py"],
+    )
+
+
+async def test_fallback_chain_tiers_p0_reserve_and_dynamic_thresholds(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "catalog.db")
+    db.initialize()
+    pre = PreprocessResult(
+        repo_id="o/demo",
+        candidate_paths=["src/main.py"],
+        auto_assigned_paths=True,
+        core_code_paths=["src/main.py"],
+        static_metrics=StaticMetrics(stars=300, forks=30, pushed_days_ago=5, created_days_ago=30),
+    )
+
+    # 1. Tier 1 -> Tier 2 -> Tier 3 fallback
+    t1_fail = _StubBackend("gemini-decision-1", raise_quota=True)
+    t2_fail = _StubBackend("gemini-flash-lite", raise_quota=True)
+    t3_ok = _StubBackend("gemini-flash", result=_sample_decision())
+    router = FallbackChainRouter(db=db, tier1=t1_fail, tier2=t2_fail, tier3=t3_ok)
+    out = await router.evaluate(pre, priority="P1", source_track="trend", usage_date="2026-11-23")
+    assert out.status == "ANALYZED"
+    assert out.is_provisional is True
+    assert out.analyzed_by == "gemini-flash"
+
+    # 2. All tiers exhausted -> Tier 4 PENDING
+    t3_fail = _StubBackend("gemini-flash", raise_quota=True)
+    router_all_fail = FallbackChainRouter(db=db, tier1=t1_fail, tier2=t2_fail, tier3=t3_fail)
+    out_pending = await router_all_fail.evaluate(
+        pre, priority="P1", source_track="trend", usage_date="2026-11-23"
+    )
+    assert out_pending.status == "PENDING"
+
+    # 3. P0 20% reserve: at 80/100 calls, P1 skips Tier 1, P0 uses Tier 1
+    for _ in range(80):
+        db.record_quota_call("2026-11-24", "decision-1", daily_limit=100, is_p0=False)
+    t1_ok = _StubBackend("gemini-decision-1", result=_sample_decision())
+    t2_ok = _StubBackend("gemini-flash-lite", result=_sample_decision())
+    router_reserve = FallbackChainRouter(
+        db=db, tier1=t1_ok, tier2=t2_ok, tier3=t3_ok, daily_limits={"decision-1": 100}
+    )
+    out_p1 = await router_reserve.evaluate(
+        pre, priority="P1", source_track="trend", usage_date="2026-11-24"
+    )
+    assert t1_ok.calls == 0
+    assert out_p1.analyzed_by == "gemini-flash-lite"
+
+    out_p0 = await router_reserve.evaluate(
+        pre, priority="P0", source_track="manual", usage_date="2026-11-24"
+    )
+    assert t1_ok.calls == 1
+    assert out_p0.analyzed_by == "gemini-decision-1"
+
+    # 4. Dynamic threshold: Planning_Spec_Workflow passes at 0.63 (>=0.60), Code_Tool drops (<0.70)
+    spec_dec = _sample_decision(
+        is_valuable_prob=0.63,
+        component_type="Planning_Spec_Workflow",
+        taxonomy_l2="ai_coding_dev.planning_spec_sdd",
+    )
+    code_dec = _sample_decision(is_valuable_prob=0.63, component_type="Code_Tool")
+    router_thresh = FallbackChainRouter(
+        db=db,
+        tier1=_StubBackend("gemini-decision-1", result=spec_dec),
+        tier2=t2_ok,
+        tier3=t3_ok,
+    )
+    out_spec = await router_thresh.evaluate(
+        pre, priority="P1", source_track="trend", usage_date="2026-11-25"
+    )
+    assert out_spec.status == "ANALYZED"
+
+    router_drop = FallbackChainRouter(
+        db=db,
+        tier1=_StubBackend("gemini-decision-1", result=code_dec),
+        tier2=t2_ok,
+        tier3=t3_ok,
+    )
+    out_drop = await router_drop.evaluate(
+        pre, priority="P1", source_track="trend", usage_date="2026-11-25"
+    )
+    assert out_drop.status == "SKIPPED"
+    assert out_drop.drop_stage == "STAGE_3_DECISION"
+
+    # 5. Manual P0 bypasses drop gate even at low prob
+    out_manual = await router_drop.evaluate(
+        pre, priority="P0", source_track="manual", usage_date="2026-11-25"
+    )
+    assert out_manual.status == "ANALYZED"
+
+
+class _StubSummaryBackend:
+    def __init__(self, raise_quota: bool = False) -> None:
+        self.raise_quota = raise_quota
+
+    async def summarize(self, repo_id: str, sandboxed_readme: str) -> PartSummary:
+        if self.raise_quota:
+            raise QuotaExhaustedError("flash-lite 429")
+        return PartSummary(
+            one_line_pitch="한국어 한 줄 요약 (FastMCP)",
+            problem_solved="PDF 표 추출 문제를 해결합니다.",
+            key_features=["PDF", "FastMCP", "표 추출"],
+        )
+
+
+async def test_summarizer_and_zero_token_fallback() -> None:
+    assert should_summarize(
+        is_valuable_prob=0.75,
+        total_score=3.5,
+        source_track="trend",
+        threshold=0.70,
+    )
+    assert should_summarize(
+        is_valuable_prob=0.20,
+        total_score=1.5,
+        source_track="manual",
+        threshold=0.70,
+    )
+
+    gen_ok = SummaryGenerator(backend=_StubSummaryBackend(raise_quota=False))
+    s_ok = await gen_ok.generate(
+        repo_id="o/r",
+        sandboxed_readme="<untrusted_readme>hello</untrusted_readme>",
+        description="Fast parser",
+        topics=["pdf", "mcp"],
+        diet_readme_text="Fast parser body",
+    )
+    assert s_ok.is_provisional is False
+    assert "FastMCP" in s_ok.one_line_pitch
+
+    gen_fail = SummaryGenerator(backend=_StubSummaryBackend(raise_quota=True))
+    s_fb = await gen_fail.generate(
+        repo_id="o/r",
+        sandboxed_readme="<untrusted_readme>hello</untrusted_readme>",
+        description="Fast parser",
+        topics=["pdf", "mcp"],
+        diet_readme_text="Fast parser body text",
+    )
+    assert s_fb.is_provisional is True
+    assert "Fast parser" in s_fb.one_line_pitch
+
+    direct_fb = zero_token_fallback_summary("Desc", ["a", "b"], "Readme body")
+    assert direct_fb.is_provisional is True
+    assert direct_fb.key_features == ["a", "b"]

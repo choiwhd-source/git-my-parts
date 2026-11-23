@@ -1,0 +1,74 @@
+[
+  {
+    "name": "large_python_mcp_server",
+    "file_path": "src/server.py",
+    "is_doc": false,
+    "header": [
+      "\"\"\"FastMCP server implementation.\"\"\"",
+      "import httpx",
+      "SYSTEM_PROMPT = \"Follow strict SDD rules.\"",
+      "class PartServer:",
+      "    def search(self, query: str) -> list[str]:"
+    ],
+    "repeat_line": "        x = 1 + 2",
+    "repeat_count": 520,
+    "footer": [
+      "        return []",
+      "def main() -> None:",
+      "    pass"
+    ],
+    "expected_symbols": ["FastMCP server implementation.", "import httpx", "SYSTEM_PROMPT", "class PartServer:", "def search(self, query: str) -> list[str]:", "def main() -> None:"]
+  },
+  {
+    "name": "large_typescript_agent",
+    "file_path": "src/agent.ts",
+    "is_doc": false,
+    "header": [
+      "import { Server } from '@modelcontextprotocol/sdk';",
+      "export class AgentRunner {",
+      "  async execute(task: string): Promise<string> {"
+    ],
+    "repeat_line": "    const temp = 42;",
+    "repeat_count": 520,
+    "footer": [
+      "    return 'done';",
+      "  }",
+      "}",
+      "export async function startAgent(): Promise<void> {",
+      "}"
+    ],
+    "expected_symbols": ["export class AgentRunner", "export async function startAgent()"]
+  },
+  {
+    "name": "large_cpp_firmware",
+    "file_path": "firmware/dma.cpp",
+    "is_doc": false,
+    "header": [
+      "#include <stdint.h>",
+      "class DmaDriver {"
+    ],
+    "repeat_line": "  uint32_t buf = 0;",
+    "repeat_count": 520,
+    "footer": [
+      "};",
+      "void setup_dma(int ch) {",
+      "}"
+    ],
+    "expected_symbols": ["class DmaDriver", "void setup_dma(int ch)"]
+  },
+  {
+    "name": "large_prd_markdown_doc",
+    "file_path": "templates/PRD_TEMPLATE.md",
+    "is_doc": true,
+    "header": [
+      "# PRD Template",
+      "## Overview"
+    ],
+    "repeat_line": "- Requirement item detail",
+    "repeat_count": 520,
+    "footer": [
+      "## Acceptance Criteria"
+    ],
+    "expected_symbols": ["# PRD Template", "## Acceptance Criteria"]
+  }
+]
