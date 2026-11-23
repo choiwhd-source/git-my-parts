@@ -110,14 +110,14 @@
 
 본 프로젝트의 상세 설계는 역할과 파이프라인 단계에 따라 아래 4개의 명세서로 분할 관리된다.
 
-1. **[01_수집_및_전처리_명세서.md](file:///D:/project/git-my-parts/docs/01_%EC%88%98%EC%A7%91_%EB%B0%8F_%EC%A0%84%EC%B2%98%EB%A6%AC_%EB%AA%85%EC%84%B8%EC%84%9C.md)**
+1. **[01_COLLECTOR_AND_PREPROCESSOR_SPEC.md](file:///D:/project/git-my-parts/docs/01_COLLECTOR_AND_PREPROCESSOR_SPEC.md)**
    - 언어 제한 없는 3-Track 수집 기준(Quality Gate), Git Trees API 기반 ≤250개 경로 압축 알고리즘, 의존성 무게 정적 계산, README 다이어트 규칙.
-2. **[02_AI_판단_채점_및_폴백_설계서.md](file:///D:/project/git-my-parts/docs/02_AI_%ED%8C%90%EB%8B%A8_%EC%B1%84%EC%A0%90_%EB%B0%8F_%ED%8F%B4%EB%B0%B1_%EC%84%A4%EA%B3%84%EC%84%9C.md)**
+2. **[02_AI_SCORING_AND_FALLBACK_DESIGN.md](file:///D:/project/git-my-parts/docs/02_AI_SCORING_AND_FALLBACK_DESIGN.md)**
    - 고정 2단계 분류 체계(5대 L1), `Gemini Decision 1` 병렬 질문 및 7대 평가 루브릭, 선별적 3줄 요약, 100% 무료 Google AI Studio 전용 4단계 폴백 및 자가 복구(Self-Healing) 설계.
-3. **[03_저장소_및_하이브리드_검색_명세서.md](file:///D:/project/git-my-parts/docs/03_%EC%A0%80%EC%9E%A5%EC%86%8C_%EB%B0%8F_%ED%95%98%EC%9D%B4%EB%B8%8C%EB%A6%AC%EB%93%9C_%EA%B2%80%EC%83%89_%EB%AA%85%EC%84%B8%EC%84%9C.md)**
+3. **[03_STORAGE_AND_HYBRID_SEARCH_SPEC.md](file:///D:/project/git-my-parts/docs/03_STORAGE_AND_HYBRID_SEARCH_SPEC.md)**
    - 부품(Parts) 중심 SQLite DDL 스키마, 저자원(1GB RAM 서버 호환) 하이브리드 검색(`FTS5` 키워드 + 벡터 유사도 + 7대 루브릭 목적별 동적 리랭킹) 수식, 기존 `github_trend_vault` 시드 마이그레이션 규격.
-4. **[04_MCP_서버_및_코드_추출_아키텍처.md](file:///D:/project/git-my-parts/docs/04_MCP_%EC%84%9C%EB%B2%84_%EB%B0%8F_%EC%BD%94%EB%93%9C_%EC%B6%94%EC%B6%9C_%EC%95%84%ED%82%A4%ED%85%8D%EC%B2%98.md)**
-   - 수집/채점 데몬과 MCP 서버의 런타임 분리 구조, `FastMCP` 기반 3대 툴 인터페이스, 대용량 코드 컨텍스트 폭발을 방지하는 스마트 코드 슬라이싱(AST/심볼 추출) 및 로컬 캐싱, 아키텍처 의사결정 기록(ADR).
+4. **[04_MCP_SERVER_AND_EXTRACTOR_ARCH.md](file:///D:/project/git-my-parts/docs/04_MCP_SERVER_AND_EXTRACTOR_ARCH.md)**
+   - 수집/채점 데몬과 MCP 서버의 런타임 분리 구조, `FastMCP` 기반 3대 툴 인터페이스, 대용량 코드 컨텍스트 폭발을 방지하는 스마트 코드 슬라이싱(AST/심볼 추출) 및 로컬 캐싱, Oracle VPS 원격 MCP·경량 Web 관리 콘솔 아키텍처.
 
 ---
 
@@ -131,8 +131,8 @@
 *   **데이터베이스 & 검색 엔진:**
     *   **SQLite3 (WAL 모드) + SQLite `FTS5` (BM25 키워드 검색) + `sqlite-vec` (또는 경량 NumPy/FAISS 코사인 유사도)**
     *   외부 무거운 DB 데몬 없이 단일 파일/저메모리(100MB 이하)로 메타데이터 필터링, 키워드 검색, 벡터 의미 검색을 통합 수행.
-*   **IDE 연동:** **FastMCP (Python MCP SDK)** → Cursor / Claude Code / Antigravity 연결
-*   **수동 인입 & 알림 인터페이스:** FastAPI 경량 엔드포인트 및 Telegram Bot API (`python-telegram-bot`)
+*   **IDE 연동:** **FastMCP (Python MCP SDK)** → Cursor / Claude Code / Antigravity 연결 (`stdio` 로컬 + `Streamable HTTP` 원격)
+*   **Web 관리 콘솔 & 알림 인터페이스:** `FastAPI + Jinja2/HTMX` 경량 웹 관리 콘솔 (1GB RAM VPS 호환, 추가 메모리 ~30~50MB) 및 선택적 Telegram Bot API (`python-telegram-bot`)
 
 ---
 
@@ -152,7 +152,8 @@
 *   Track 1(트렌드), Track 2(Evergreen 명작 및 Awesome 리스트 파서), Track 3(수동 URL P0 큐 & 기존 `github_trend_vault` 시드 데이터 일괄 이관) 완비.
 *   일일 할당량 20% P0 예약제 및 여유 할당량 기반 `is_provisional = True` 항목 자동 재채점(Self-Healing) 스케줄러 완성 및 실제 데이터 E2E 실측 검증.
 
-### Phase 4 (Post-MVP 확장): 알림/원격 인터페이스 및 월간 자가 진화 자동화
-*   Telegram Bot 연동(`/why`, 인라인 승인 버튼) 및 FastAPI 경량 수동 인입 엔드포인트 구축.
-*   월간 Self-Audit 4대 지표 SQL 집계 및 `Gemini Flash` 보강 제안 리포트 자동 발송 (`system_config`/`dynamic_keywords` 동적 반영).
-*   원격 MCP(`SSE / Streamable HTTP` + Bearer 토큰 인증 또는 VPN 바인딩) 활성화.
+### Phase 4 (Post-MVP 확장): Oracle VPS 원격 MCP · 경량 Web 관리 콘솔 · 무인 배포
+*   **원격 MCP 서버:** Oracle Cloud Always Free VPS에서 `gmp-mcp`를 `Streamable HTTP / SSE` + Bearer 토큰 인증(`GMP_MCP_BEARER_TOKEN`) 또는 Tailscale/SSH 터널 바인딩으로 상시 구동하여 다중 PC IDE에서 원격 접속.
+*   **경량 Web 관리 콘솔 (`src/git_my_parts/web/`):** `FastAPI + Jinja2/HTMX` 기반 인증 보호 웹 UI 구축 — 카탈로그 검색·필터(`ANALYZED`/`PENDING`/`SKIPPED`/`needs_review`), 개별 부품 정보(분류·요약·키워드·`core_*_paths`·중복 대표) 수정 및 상태 승격/제외, `system_config`(`min_stars` 등)·`dynamic_keywords` 편집, 수동 URL 즉시 분석 및 `missed_viral_logs` 오답노트 열람.
+*   **Oracle VPS 무인 운영 (`deploy/`):** `systemd` 서비스(`gmp-mcp.service`, `gmp-web.service`, `MemoryMax=600M`) 및 `systemd timer`(`gmp-crawl.timer`로 `gmp crawl` → `gmp heal` 주기 실행) 구성.
+*   **월간 자가 진화 & 알림:** 월간 Self-Audit 4대 지표 SQL 집계 및 `Gemini Flash` 보강 제안 리포트 생성(웹 콘솔 반영 및 선택적 Telegram 알림).

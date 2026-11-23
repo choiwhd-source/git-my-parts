@@ -12,6 +12,7 @@ from git_my_parts.models import (
     MissedViralLog,
     ModelTier,
     PartRecord,
+    PartReview,
     QuotaUsage,
     RubricScores,
     StaticMetrics,
@@ -63,6 +64,16 @@ class CatalogDB:
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         with self.connect() as conn:
             conn.executescript(schema_sql)
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(parts_catalog)").fetchall()
+            }
+            if "user_rating" not in cols:
+                conn.execute("ALTER TABLE parts_catalog ADD COLUMN user_rating REAL DEFAULT NULL")
+            if "adoption_status" not in cols:
+                conn.execute(
+                    "ALTER TABLE parts_catalog ADD COLUMN adoption_status TEXT DEFAULT NULL"
+                )
         with self.write_tx() as conn:
             for key, value in DEFAULT_SYSTEM_CONFIG.items():
                 conn.execute(
@@ -100,7 +111,8 @@ class CatalogDB:
                     score_future_value, total_score, confidence, core_code_paths_json,
                     core_prompt_paths_json, core_spec_paths_json, one_line_pitch,
                     problem_solved, key_features_json, embedding_blob, primary_repo_id,
-                    drop_stage, drop_reason, use_count, last_used_at, analyzed_by,
+                    drop_stage, drop_reason, use_count, last_used_at,
+                    user_rating, adoption_status, analyzed_by,
                     is_provisional, needs_review, retry_count, next_retry_at,
                     error_message, updated_at
                 ) VALUES (
@@ -113,7 +125,8 @@ class CatalogDB:
                     ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, CURRENT_TIMESTAMP
                 )
@@ -156,6 +169,10 @@ class CatalogDB:
                     primary_repo_id = excluded.primary_repo_id,
                     drop_stage = excluded.drop_stage,
                     drop_reason = excluded.drop_reason,
+                    user_rating = COALESCE(excluded.user_rating, parts_catalog.user_rating),
+                    adoption_status = COALESCE(
+                        excluded.adoption_status, parts_catalog.adoption_status
+                    ),
                     analyzed_by = excluded.analyzed_by,
                     is_provisional = excluded.is_provisional,
                     needs_review = excluded.needs_review,
@@ -206,6 +223,8 @@ class CatalogDB:
                     record.drop_reason,
                     record.use_count,
                     record.last_used_at,
+                    record.user_rating,
+                    record.adoption_status,
                     record.analyzed_by,
                     int(record.is_provisional),
                     int(record.needs_review),
@@ -381,6 +400,225 @@ class CatalogDB:
             ).fetchall()
         return [str(row["keyword"]) for row in rows]
 
+    def list_parts(
+        self,
+        *,
+        status: str | None = None,
+        component_type: str | None = None,
+        needs_review: bool | None = None,
+        min_stars: int = 0,
+        query: str | None = None,
+        limit: int = 100,
+    ) -> list[PartRecord]:
+        """List catalog parts filtered by status, type, review flag, stars, or text."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if component_type:
+            clauses.append("component_type = ?")
+            params.append(component_type)
+        if needs_review is not None:
+            clauses.append("needs_review = ?")
+            params.append(int(needs_review))
+        if min_stars > 0:
+            clauses.append("stars >= ?")
+            params.append(min_stars)
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append(
+                "(repo_id LIKE ? OR one_line_pitch LIKE ? OR problem_solved LIKE ? "
+                "OR key_features_json LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT * FROM parts_catalog {where_sql} "
+            "ORDER BY total_score DESC, stars DESC LIMIT ?"
+        )
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_row_to_part(r) for r in rows]
+
+    def delete_part(self, repo_id: str) -> bool:
+        """Delete a part from parts_catalog, parts_fts, and clear child references."""
+        with self.write_tx() as conn:
+            conn.execute(
+                "UPDATE parts_catalog SET primary_repo_id = NULL WHERE primary_repo_id = ?",
+                (repo_id,),
+            )
+            conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (repo_id,))
+            cur = conn.execute("DELETE FROM parts_catalog WHERE repo_id = ?", (repo_id,))
+            return cur.rowcount > 0
+
+    def get_catalog_stats(self) -> dict[str, int]:
+        """Return aggregate counts by status and review flags."""
+        with self.connect() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM parts_catalog").fetchone()[0])
+            analyzed = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'ANALYZED'"
+                ).fetchone()[0]
+            )
+            pending = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'PENDING'"
+                ).fetchone()[0]
+            )
+            skipped = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'SKIPPED'"
+                ).fetchone()[0]
+            )
+            needs_review = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog WHERE needs_review = 1"
+                ).fetchone()[0]
+            )
+            provisional = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM parts_catalog WHERE is_provisional = 1"
+                ).fetchone()[0]
+            )
+        return {
+            "total": total,
+            "analyzed": analyzed,
+            "pending": pending,
+            "skipped": skipped,
+            "needs_review": needs_review,
+            "provisional": provisional,
+        }
+
+    def list_all_config(self) -> dict[str, str]:
+        """Return all key-value pairs from system_config."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT config_key, config_value FROM system_config ORDER BY config_key"
+            ).fetchall()
+        return {str(r["config_key"]): str(r["config_value"]) for r in rows}
+
+    def list_all_keywords(self) -> list[dict[str, object]]:
+        """Return all rows from dynamic_keywords."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT keyword, track_target, is_active, added_source, created_at
+                FROM dynamic_keywords
+                ORDER BY is_active DESC, keyword ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "keyword": str(r["keyword"]),
+                "track_target": str(r["track_target"]),
+                "is_active": bool(r["is_active"]),
+                "added_source": str(r["added_source"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def toggle_keyword(self, keyword: str, is_active: bool) -> bool:
+        """Enable or disable a dynamic collection keyword."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "UPDATE dynamic_keywords SET is_active = ? WHERE keyword = ?",
+                (int(is_active), keyword),
+            )
+            return cur.rowcount > 0
+
+    def list_missed_viral_logs(self, limit: int = 50) -> list[dict[str, object]]:
+        """Return recent entries from missed_viral_logs."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT repo_id, url, miss_category, diagnostic_detail,
+                       stars_at_discovery, recovered_total_score, reported_at
+                FROM missed_viral_logs
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "repo_id": str(r["repo_id"]),
+                "url": str(r["url"]),
+                "miss_category": str(r["miss_category"]),
+                "diagnostic_detail": str(r["diagnostic_detail"]),
+                "stars_at_discovery": int(r["stars_at_discovery"]),
+                "recovered_total_score": float(r["recovered_total_score"]),
+                "reported_at": str(r["reported_at"]),
+            }
+            for r in rows
+        ]
+
+    def add_part_review(self, review: PartReview) -> int:
+        """Persist a part review and update cached user_rating/adoption_status."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO part_reviews (
+                    repo_id, project_name, adoption_status, satisfaction,
+                    feedback_tags_json, review_note
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    review.repo_id,
+                    review.project_name,
+                    review.adoption_status,
+                    review.satisfaction,
+                    json.dumps(review.feedback_tags, ensure_ascii=False),
+                    review.review_note,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE parts_catalog
+                SET user_rating = ?,
+                    adoption_status = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE repo_id = ?
+                """,
+                (float(review.satisfaction), review.adoption_status, review.repo_id),
+            )
+            return int(cur.lastrowid)
+
+    def list_part_reviews(self, repo_id: str, limit: int = 20) -> list[PartReview]:
+        """Return historical reviews for a repository ordered newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT repo_id, project_name, adoption_status, satisfaction,
+                       feedback_tags_json, review_note, created_at
+                FROM part_reviews
+                WHERE repo_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (repo_id, limit),
+            ).fetchall()
+        return [
+            PartReview(
+                repo_id=str(r["repo_id"]),
+                project_name=str(r["project_name"]),
+                adoption_status=r["adoption_status"],
+                satisfaction=int(r["satisfaction"]),
+                feedback_tags=json.loads(r["feedback_tags_json"]),
+                review_note=str(r["review_note"]),
+                created_at=str(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    def get_latest_review(self, repo_id: str) -> PartReview | None:
+        """Return the most recent review for repo_id, or None."""
+        reviews = self.list_part_reviews(repo_id, limit=1)
+        return reviews[0] if reviews else None
+
     def add_keyword(
         self,
         keyword: str,
@@ -449,6 +687,8 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
         drop_reason=row["drop_reason"],
         use_count=row["use_count"],
         last_used_at=row["last_used_at"],
+        user_rating=row["user_rating"],
+        adoption_status=row["adoption_status"],
         analyzed_by=row["analyzed_by"],
         is_provisional=bool(row["is_provisional"]),
         needs_review=bool(row["needs_review"]),

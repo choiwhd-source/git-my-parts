@@ -28,6 +28,9 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO")
     mcp_bearer_token: str = Field(default="")
+    web_admin_token: str = Field(default="")
+    server_host: str = Field(default="127.0.0.1")
+    server_port: int = Field(default=8765, ge=1, le=65535)
 
 
 @lru_cache(maxsize=1)

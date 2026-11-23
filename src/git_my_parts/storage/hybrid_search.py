@@ -68,6 +68,7 @@ class PartSearchMatch(_FrozenModel):
     core_prompt_paths: list[str]
     core_spec_paths: list[str]
     alternatives: list[AlternativePart] = Field(default_factory=list)
+    my_review: dict[str, object] | None = None
 
 
 def vector_to_blob(vector: Sequence[float]) -> bytes:
@@ -325,6 +326,14 @@ class HybridSearchEngine:
             final_scores = self.fusion_strategy.fuse(
                 candidate_ids, sem_scores, kw_scores, rubric_scores
             )
+            for rid in candidate_ids:
+                row = row_by_id[rid]
+                adopt = row["adoption_status"]
+                rating = row["user_rating"]
+                if adopt == "ADOPTED" and rating is not None and float(rating) >= 4.0:
+                    final_scores[rid] += 0.15
+                elif adopt == "DROPPED" and rating is not None and float(rating) <= 2.0:
+                    final_scores[rid] -= 0.25
 
             top_ids = sorted(
                 candidate_ids,
@@ -333,6 +342,7 @@ class HybridSearchEngine:
             )[: flt.limit]
 
             alt_map = self._fetch_alternatives(conn, top_ids)
+            review_map = self._fetch_latest_reviews(conn, top_ids)
 
         matches: list[PartSearchMatch] = []
         for rid in top_ids:
@@ -365,9 +375,44 @@ class HybridSearchEngine:
                     core_prompt_paths=json.loads(row["core_prompt_paths_json"]),
                     core_spec_paths=json.loads(row["core_spec_paths_json"]),
                     alternatives=alt_map.get(rid, []),
+                    my_review=review_map.get(rid),
                 )
             )
         return matches
+
+    @staticmethod
+    def _fetch_latest_reviews(
+        conn: sqlite3.Connection,
+        repo_ids: Sequence[str],
+    ) -> dict[str, dict[str, object]]:
+        if not repo_ids:
+            return {}
+        placeholders = ",".join("?" for _ in repo_ids)
+        rows = conn.execute(
+            f"""
+            SELECT r.repo_id, r.project_name, r.adoption_status, r.satisfaction,
+                   r.feedback_tags_json, r.review_note, r.created_at
+            FROM part_reviews r
+            INNER JOIN (
+                SELECT repo_id, MAX(id) AS max_id
+                FROM part_reviews
+                WHERE repo_id IN ({placeholders})
+                GROUP BY repo_id
+            ) latest ON r.id = latest.max_id
+            """,
+            list(repo_ids),
+        ).fetchall()
+        return {
+            str(r["repo_id"]): {
+                "project_name": str(r["project_name"]),
+                "adoption_status": str(r["adoption_status"]),
+                "satisfaction": int(r["satisfaction"]),
+                "feedback_tags": json.loads(r["feedback_tags_json"]),
+                "review_note": str(r["review_note"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        }
 
     @staticmethod
     def _fetch_alternatives(

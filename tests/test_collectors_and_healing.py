@@ -38,10 +38,11 @@ def test_build_trend_and_evergreen_queries_respect_proven_thresholds() -> None:
         niche_min_stars=1000,
         reference_date=ref_day,
     )
-    assert len(evergreen_qs) >= 4
+    assert len(evergreen_qs) >= 5
     for q in evergreen_qs:
         assert "2026-05-01" not in q
         assert "pushed:>=2026-05-27" in q
+    assert any("in:name,description" in q and "gamedev" in q for q in evergreen_qs)
 
     repos = extract_awesome_github_repos(
         "- [A](https://github.com/org1/tool-a)\n- [B](https://github.com/org2/tool-b/tree/main)"

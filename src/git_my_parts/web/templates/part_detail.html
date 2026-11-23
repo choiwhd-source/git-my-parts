@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}{{ part.repo_id }} - 편집{% endblock %}
+{% block content %}
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;">
+    <h2 style="margin:0;">{{ part.repo_id }}</h2>
+    <a href="{{ part.url }}" target="_blank">GitHub 열기 ↗</a>
+  </div>
+  <p style="color:var(--muted);font-size:0.9rem;">
+    Stars: {{ part.static_metrics.stars }} | Lang: {{ part.static_metrics.main_language }} |
+    Total Score: {{ "%.2f"|format(part.scores.total_score) }} | Use Count: {{ part.use_count }} |
+    Analyzed By: {{ part.analyzed_by or "-" }}
+  </p>
+
+  <form method="post" action="/parts/{{ part.repo_id }}">
+    <div class="field">
+      <label>상태 (status)</label>
+      <select name="status">
+        {% for st in ["ANALYZED", "PENDING", "SKIPPED", "FAILED"] %}
+        <option value="{{ st }}" {% if part.status == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>부품 유형 (component_type)</label>
+      <select name="component_type">
+        {% for ct in ["Code_Tool", "MCP_Server", "Prompt_Skill", "Planning_Spec_Workflow"] %}
+        <option value="{{ ct }}" {% if part.component_type == ct %}selected{% endif %}>{{ ct }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>소분류 (taxonomy_l2 — 대분류 L1 자동 파생)</label>
+      <select name="taxonomy_l2">
+        <option value="">(미지정)</option>
+        {% for code, label in taxonomy_labels.items() %}
+        <option value="{{ code }}" {% if part.taxonomy_l2 == code %}selected{% endif %}>{{ code }} — {{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>한 줄 요약 (one_line_pitch)</label>
+      <input name="one_line_pitch" value="{{ part.one_line_pitch }}" />
+    </div>
+    <div class="field">
+      <label>해결 문제 / 활용 시나리오 (problem_solved)</label>
+      <textarea name="problem_solved" rows="3">{{ part.problem_solved }}</textarea>
+    </div>
+    <div class="field">
+      <label>검색 키워드 (쉼표 구분)</label>
+      <input name="key_features" value="{{ part.key_features | join(', ') }}" />
+    </div>
+    <div class="field">
+      <label>핵심 코드 경로 (줄바꿈 구분)</label>
+      <textarea name="core_code_paths" rows="2">{{ part.core_code_paths | join('\n') }}</textarea>
+    </div>
+    <div class="field">
+      <label>핵심 프롬프트 경로 (줄바꿈 구분)</label>
+      <textarea name="core_prompt_paths" rows="2">{{ part.core_prompt_paths | join('\n') }}</textarea>
+    </div>
+    <div class="field">
+      <label>핵심 기획/스펙 경로 (줄바꿈 구분)</label>
+      <textarea name="core_spec_paths" rows="2">{{ part.core_spec_paths | join('\n') }}</textarea>
+    </div>
+    <div class="field">
+      <label>중복 군집 대표 repo_id (자기 자신이 대표면 비움)</label>
+      <input name="primary_repo_id" value="{{ part.primary_repo_id or '' }}" />
+    </div>
+    <div style="display:flex;gap:10px;">
+      <button type="submit">저장 (FTS5 동기화)</button>
+      <a href="/" class="badge" style="padding:8px 14px;">목록으로</a>
+    </div>
+  </form>
+
+  <div style="display:flex;gap:10px;margin-top:18px;">
+    <form method="post" action="/parts/{{ part.repo_id }}/resummarize">
+      <button type="submit" class="secondary">AI 요약 재생성</button>
+    </form>
+    <form method="post" action="/parts/{{ part.repo_id }}/delete" onsubmit="return confirm('정말 삭제할까요?');">
+      <button type="submit" class="danger">카탈로그에서 삭제</button>
+    </form>
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">실사용 리뷰 및 AI 품질 피드백</h3>
+  <form method="post" action="/parts/{{ part.repo_id }}/reviews">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+      <div class="field">
+        <label>채택 상태</label>
+        <select name="adoption_status">
+          <option value="ADOPTED">ADOPTED (실제 채택)</option>
+          <option value="TRIED">TRIED (시험 적용)</option>
+          <option value="DROPPED">DROPPED (포기/비선호)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>만족도 (1~5점)</label>
+        <select name="satisfaction">
+          <option value="5">5점 (매우 만족)</option>
+          <option value="4" selected>4점 (만족)</option>
+          <option value="3">3점 (보통)</option>
+          <option value="2">2점 (아쉬움)</option>
+          <option value="1">1점 (비추천)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>적용 프로젝트명</label>
+        <input name="project_name" placeholder="예: git-my-parts, veloisland" />
+      </div>
+    </div>
+    <div class="field">
+      <label>AI 결과 피드백 태그</label>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;">
+        {% for tag_key, tag_label in feedback_tags.items() %}
+        <label style="display:inline-flex;align-items:center;gap:4px;color:var(--text);">
+          <input type="checkbox" name="feedback_tags" value="{{ tag_key }}" style="width:auto;" /> {{ tag_label }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="field">
+      <label>실사용 메모 / 트러블슈팅 노트</label>
+      <textarea name="review_note" rows="3" placeholder="예: DESIGN.md 추출은 좋으나 Windows 경로 주의 필요"></textarea>
+    </div>
+    <button type="submit">리뷰 기록 저장</button>
+  </form>
+
+  <table style="margin-top:16px;">
+    <thead><tr><th>일시</th><th>프로젝트</th><th>상태 / 별점</th><th>피드백 태그</th><th>메모</th></tr></thead>
+    <tbody>
+      {% for rev in reviews %}
+      <tr>
+        <td style="color:var(--muted);">{{ rev.created_at }}</td>
+        <td>{{ rev.project_name or "-" }}</td>
+        <td><strong>{{ rev.adoption_status }}</strong> · {{ rev.satisfaction }}★</td>
+        <td>{{ rev.feedback_tags | join(', ') or "-" }}</td>
+        <td>{{ rev.review_note or "-" }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" style="color:var(--muted);">아직 기록된 실사용 리뷰가 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

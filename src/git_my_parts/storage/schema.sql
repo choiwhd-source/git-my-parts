@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     drop_reason TEXT DEFAULT '',
     use_count INTEGER DEFAULT 0,
     last_used_at TIMESTAMP DEFAULT NULL,
+    user_rating REAL DEFAULT NULL,
+    adoption_status TEXT DEFAULT NULL CHECK(
+        adoption_status IS NULL OR adoption_status IN ('TRIED', 'ADOPTED', 'DROPPED')
+    ),
     analyzed_by TEXT DEFAULT '',
     is_provisional INTEGER DEFAULT 0,
     needs_review INTEGER DEFAULT 0,
@@ -125,3 +129,16 @@ CREATE TABLE IF NOT EXISTS system_config (
     updated_source TEXT DEFAULT 'seed',
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS part_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL,
+    project_name TEXT DEFAULT '',
+    adoption_status TEXT NOT NULL CHECK(adoption_status IN ('TRIED', 'ADOPTED', 'DROPPED')),
+    satisfaction INTEGER NOT NULL CHECK(satisfaction BETWEEN 1 AND 5),
+    feedback_tags_json TEXT DEFAULT '[]',
+    review_note TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_repo_id ON part_reviews(repo_id, id DESC);

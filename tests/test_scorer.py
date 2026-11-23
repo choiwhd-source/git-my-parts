@@ -302,7 +302,14 @@ class _StubSummaryBackend:
     def __init__(self, raise_quota: bool = False) -> None:
         self.raise_quota = raise_quota
 
-    async def summarize(self, repo_id: str, sandboxed_readme: str) -> PartSummary:
+    async def summarize(
+        self,
+        repo_id: str,
+        sandboxed_readme: str,
+        *,
+        component_type: str = "",
+        core_paths: tuple[str, ...] = (),
+    ) -> PartSummary:
         if self.raise_quota:
             raise QuotaExhaustedError("flash-lite 429")
         return PartSummary(

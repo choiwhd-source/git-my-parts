@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     drop_reason TEXT DEFAULT '',               -- 구체적 탈락 수치 및 사유 (예: 'is_valuable_prob(0.61) < 0.70')
     use_count INTEGER DEFAULT 0,               -- fetch_part_code로 실제 코드/템플릿을 추출해 간 실사용 횟수
     last_used_at TIMESTAMP DEFAULT NULL,       -- 최근 실사용 시각
+    user_rating REAL DEFAULT NULL,             -- 최근 실사용 만족도 (1.0 ~ 5.0)
+    adoption_status TEXT DEFAULT NULL CHECK(
+        adoption_status IS NULL OR adoption_status IN ('TRIED', 'ADOPTED', 'DROPPED')
+    ),                                         -- 실사용 채택 상태
     analyzed_by TEXT DEFAULT '',               -- 'gemini-decision-1' | 'gemini-flash-lite' | 'gemini-flash'
     is_provisional INTEGER DEFAULT 0,          -- 폴백 모델로 임시 채점된 경우 1 (Self-Healing 대상)
     needs_review INTEGER DEFAULT 0,            -- confidence < 0.65 인 경우 1
@@ -189,6 +193,24 @@ CREATE TABLE IF NOT EXISTS system_config (
   - `search.bm25_k` = `'2.0'`
   - `search.fusion_mode` = `'linear'` (`'linear'` | `'rrf'`)
 
+### 2.5 실사용 리뷰 및 AI 품질 피드백 테이블 (`part_reviews`)
+실제 프로젝트에 부품을 적용한 뒤 만족도, 채택 여부, 트러블슈팅 메모, AI 요약/분류 피드백 태그를 누적 기록한다.
+
+```sql
+CREATE TABLE IF NOT EXISTS part_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL,
+    project_name TEXT DEFAULT '',
+    adoption_status TEXT NOT NULL CHECK(adoption_status IN ('TRIED', 'ADOPTED', 'DROPPED')),
+    satisfaction INTEGER NOT NULL CHECK(satisfaction BETWEEN 1 AND 5),
+    feedback_tags_json TEXT DEFAULT '[]',
+    review_note TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_repo_id ON part_reviews(repo_id, id DESC);
+```
+
 ---
 
 ## 3. 3단 하이브리드 검색 및 목적별 동적 리랭킹 알고리즘
@@ -228,6 +250,7 @@ IDE에서 MCP 툴(`search_parts`)을 호출하면 단순 벡터 유사도가 아
 - **대안 전략 (`rrf`, Reciprocal Rank Fusion):**
   $$\text{RRF}(d) = \frac{1}{60 + \text{rank}_{\text{sem}}(d)} + \frac{1}{60 + \text{rank}_{\text{kw}}(d)}, \quad \text{FinalScore} = 0.70 \cdot \text{Norm}(\text{RRF}(d)) + 0.30 \cdot S_{\text{rubric}}$$
 - 두 전략은 `ScoreFusionStrategy` 인터페이스로 교체 가능하며, `gmp eval --module search` 벤치마크 결과에 따라 `system_config`의 `search.fusion_mode`로 전환한다.
+- **실사용 리뷰 개인화 보정:** `ADOPTED`이면서 `user_rating >= 4.0`인 검증 부품에는 `+0.15` 부스트를, `DROPPED`이면서 `user_rating <= 2.0`인 비선호 부품에는 `-0.25` 감점을 적용하여 동일 시행착오를 방지한다.
 
 ---
 

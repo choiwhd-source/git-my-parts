@@ -26,7 +26,14 @@ class PartSummary(BaseModel):
 class SummaryBackend(Protocol):
     """Protocol for pluggable LLM summary generators."""
 
-    async def summarize(self, repo_id: str, sandboxed_readme: str) -> PartSummary:
+    async def summarize(
+        self,
+        repo_id: str,
+        sandboxed_readme: str,
+        *,
+        component_type: str = "",
+        core_paths: Sequence[str] = (),
+    ) -> PartSummary:
         """Generate a bilingual JSON summary for an analyzed repository."""
         ...
 
@@ -60,26 +67,46 @@ def zero_token_fallback_summary(
     return PartSummary(
         one_line_pitch=pitch,
         problem_solved=problem,
-        key_features=list(topics[:6]),
+        key_features=list(topics[:8]),
         is_provisional=True,
     )
 
 
 class GeminiSummaryBackend:
-    """Flash-Lite summary backend generating bilingual Korean/English search metadata."""
+    """Flash-Lite summary backend generating actionable Korean/English search metadata."""
 
     def __init__(self, client: Any, model_name: str = "gemini-3.5-flash-lite") -> None:
         self.client = client
         self.model_name = model_name
 
-    async def summarize(self, repo_id: str, sandboxed_readme: str) -> PartSummary:
+    async def summarize(
+        self,
+        repo_id: str,
+        sandboxed_readme: str,
+        *,
+        component_type: str = "",
+        core_paths: Sequence[str] = (),
+    ) -> PartSummary:
         """Call Gemini Flash-Lite to produce structured JSON search summary."""
+        paths_text = ", ".join(core_paths[:6]) if core_paths else "(none)"
         prompt = (
-            "Summarize this repository in JSON with keys: "
-            "one_line_pitch (Korean + key English tech terms), "
-            "problem_solved (2-3 Korean sentences), "
-            "key_features (4-6 Korean/English search keywords).\n"
-            f"Repository: {repo_id}\n{sandboxed_readme}"
+            "Summarize this GitHub repository for a developer parts catalog in JSON with keys:\n"
+            "1. one_line_pitch: One concise Korean sentence defining what it is + key English "
+            "domain/tech terms.\n"
+            "2. problem_solved: Concrete 3-line Korean guide (NO vague marketing phrases like "
+            "'생산성을 높여줍니다', '원활하게 연동', '레퍼런스가 부족한 문제'):\n"
+            "   [언제 쓰나] Specific dev/design situation (1 sentence)\n"
+            "   [적용 방식] Either install/plugin command (for Skill/MCP/CLI/library) OR "
+            "which core files to extract/copy (for code/PRD/spec templates) (1 sentence)\n"
+            "   [기대 결과] Input -> output automation outcome (1 sentence)\n"
+            "3. key_features: 6-8 search-intent domain keywords (MUST mix 3-4 Korean domain terms "
+            "like 'UI 디자인', '디자인 시스템', '프론트엔드', '컴포넌트 생성' AND 3-4 English "
+            "domain/tech terms like 'UI', 'design system', 'React', 'MCP'). "
+            "Do NOT just list internal folder/plugin names.\n\n"
+            f"Repository: {repo_id}\n"
+            f"Component Type: {component_type or 'Unknown'}\n"
+            f"Core Paths: {paths_text}\n"
+            f"{sandboxed_readme}"
         )
         try:
             response = await self.client.aio.models.generate_content(
@@ -95,7 +122,7 @@ class GeminiSummaryBackend:
         return PartSummary(
             one_line_pitch=str(data.get("one_line_pitch", "")),
             problem_solved=str(data.get("problem_solved", "")),
-            key_features=[str(k) for k in data.get("key_features", [])][:6],
+            key_features=[str(k) for k in data.get("key_features", [])][:8],
             is_provisional=False,
         )
 
@@ -114,9 +141,16 @@ class SummaryGenerator:
         description: str,
         topics: Sequence[str],
         diet_readme_text: str,
+        component_type: str = "",
+        core_paths: Sequence[str] = (),
     ) -> PartSummary:
         """Try LLM summarization and fall back to zero-token extraction on quota errors."""
         try:
-            return await self.backend.summarize(repo_id, sandboxed_readme)
+            return await self.backend.summarize(
+                repo_id,
+                sandboxed_readme,
+                component_type=component_type,
+                core_paths=core_paths,
+            )
         except QuotaExhaustedError:
             return zero_token_fallback_summary(description, topics, diet_readme_text)

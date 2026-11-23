@@ -27,6 +27,10 @@ NICHE_TOPICS: frozenset[str] = frozenset(
         "embedded",
         "stm32",
         "firmware",
+        "gamedev",
+        "unity",
+        "godot",
+        "unreal",
     }
 )
 

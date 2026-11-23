@@ -266,6 +266,12 @@ class RepoPipeline:
                 description=str(meta.get("description") or ""),
                 topics=topics,
                 diet_readme_text=pre.diet_readme_text,
+                component_type=outcome.component_type,
+                core_paths=[
+                    *outcome.core_code_paths,
+                    *outcome.core_prompt_paths,
+                    *outcome.core_spec_paths,
+                ],
             )
             one_line_pitch = summary.one_line_pitch
             problem_solved = summary.problem_solved
@@ -310,3 +316,47 @@ class RepoPipeline:
         if record.status == "ANALYZED" and record.embedding_blob is not None:
             assign_dedup_group(self.db, record.repo_id)
         return self.db.get_part(record.repo_id) or record
+
+    async def resummarize(self, repo_id: str) -> PartRecord:
+        """Regenerate summary, keywords, and embedding for an existing catalog record."""
+        existing = self.db.get_part(repo_id)
+        if existing is None:
+            raise ValueError(f"Part not found: {repo_id!r}")
+
+        bundle = await self._fetch_github_bundle(repo_id)
+        meta = bundle["meta"]
+        pre = preprocess_repository(
+            repo_id=repo_id,
+            readme_text=bundle["readme_text"],
+            tree_entries=bundle["entries"],
+            source_track="manual",
+        )
+        summary = await self.summarizer.generate(
+            repo_id=repo_id,
+            sandboxed_readme=pre.sandboxed_readme,
+            description=str(meta.get("description") or ""),
+            topics=[str(t) for t in meta.get("topics", [])],
+            diet_readme_text=pre.diet_readme_text,
+            component_type=existing.component_type,
+            core_paths=[
+                *existing.core_code_paths,
+                *existing.core_prompt_paths,
+                *existing.core_spec_paths,
+            ],
+        )
+        embed_text = (
+            f"{summary.one_line_pitch}\n{summary.problem_solved}\n{' '.join(summary.key_features)}"
+        )
+        vec = await self.embedder.embed(embed_text)
+        embedding_blob = vector_to_blob(vec) if vec is not None else existing.embedding_blob
+
+        updated = existing.model_copy(
+            update={
+                "one_line_pitch": summary.one_line_pitch,
+                "problem_solved": summary.problem_solved,
+                "key_features": summary.key_features,
+                "embedding_blob": embedding_blob,
+            }
+        )
+        self.db.upsert_part(updated)
+        return self.db.get_part(repo_id) or updated

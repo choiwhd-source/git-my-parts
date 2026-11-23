@@ -32,7 +32,7 @@
 ## 2. Gemini Decision 1 병렬 질문 설계 (문맥·정성 평가 집중)
 입력 컨텍스트: `[<untrusted_readme>정제된 다이어트 README (≤2.5k 토큰)</untrusted_readme> + Python 원시 정적 팩트 요약 + 후보 파일 경로 목록]`
 
-> **설계 최적화 및 인젝션 방어 원칙:** `01_수집_및_전처리_명세서.md`의 3.5절에 따라 Stage 2a에서 추출한 원시 정적 팩트와 이미 `True`로 선확정(Short-circuit)된 플래그, 그리고 파일 3개 이하 소형 레포의 파일 경로 선택 질문은 AI 호출에서 생략한다. 또한 README는 `<untrusted_readme>` 구분자로 감싸 레포 내 악성 프롬프트 인젝션이 채점 지시를 덮어쓰지 못하게 차단한다.
+> **설계 최적화 및 인젝션 방어 원칙:** `01_COLLECTOR_AND_PREPROCESSOR_SPEC.md`의 3.5절에 따라 Stage 2a에서 추출한 원시 정적 팩트와 이미 `True`로 선확정(Short-circuit)된 플래그, 그리고 파일 3개 이하 소형 레포의 파일 경로 선택 질문은 AI 호출에서 생략한다. 또한 README는 `<untrusted_readme>` 구분자로 감싸 레포 내 악성 프롬프트 인젝션이 채점 지시를 덮어쓰지 못하게 차단한다.
 
 ### 2.1 게이트키퍼 질문 (`Yes/No`)
 1. `is_valuable`: 실제 개발에 활용 가치가 있는가? (과장 광고/빈 껍데기 vs 진짜 실무 도구/기획 템플릿 판별)
@@ -121,7 +121,7 @@ AI를 호출하기 전 Python과 SQL 쿼리만으로 아래 4가지 팩트 통�
 
 ### 5.2 월간 보강 제안 리포트 및 원클릭 동적 반영 (Gemini Flash 월 1회 ~1,000토큰)
 - 위 5.1절에서 집계된 압축 통계 JSON을 `Gemini Flash`에 월 1회 전달하여 **[월간 `git-my-parts` 자가 진단 및 보강 제안서]**를 생성해 텔레그램(또는 CLI/대시보드)으로 발송한다.
-- **재배포 없는 즉시 반영:** 제안된 신규 수집 키워드는 `dynamic_keywords` 테이블에, 유형별 임계치(`threshold.is_valuable.*`) 및 루브릭 가중치 조정안은 `system_config` 테이블(`03_저장소_및_하이브리드_검색_명세서.md` 참조)에 텔레그램 인라인 승인 버튼(또는 CLI 명령)을 통해 즉시 반영되어 당일 다음 배치부터 적용된다.
+- **재배포 없는 즉시 반영:** 제안된 신규 수집 키워드는 `dynamic_keywords` 테이블에, 유형별 임계치(`threshold.is_valuable.*`) 및 루브릭 가중치 조정안은 `system_config` 테이블(`03_STORAGE_AND_HYBRID_SEARCH_SPEC.md` 참조)에 웹 관리 콘솔 또는 텔레그램 인라인 승인 버튼(또는 CLI 명령)을 통해 즉시 반영되어 당일 다음 배치부터 적용된다.
 
 ---
 

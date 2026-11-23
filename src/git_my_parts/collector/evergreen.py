@@ -37,6 +37,10 @@ def build_evergreen_queries(
             f"(spec-driven OR prd OR cursorrules OR claude-code) "
             f"stars:>={niche_min_stars} pushed:>={cutoff} archived:false"
         ),
+        (
+            f"(unity-mcp OR godot-mcp OR unreal-mcp OR gamedev) "
+            f"in:name,description stars:>={niche_min_stars} pushed:>={cutoff} archived:false"
+        ),
     ]
 
 

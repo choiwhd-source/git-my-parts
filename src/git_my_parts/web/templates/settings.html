@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}설정 및 오답노트 - git-my-parts{% endblock %}
+{% block content %}
+<div class="panel">
+  <h3 style="margin-top:0;">시스템 설정 (system_config)</h3>
+  <form method="post" action="/settings/config" class="inline" style="margin-bottom:12px;">
+    <input name="config_key" placeholder="예: gate.min_stars.default" required />
+    <input name="config_value" placeholder="예: 2000" required />
+    <button type="submit">설정 저장</button>
+  </form>
+  <table>
+    <thead><tr><th>Key</th><th>Value</th></tr></thead>
+    <tbody>
+      {% for k, v in configs.items() %}
+      <tr><td><code>{{ k }}</code></td><td>{{ v }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">동적 수집 키워드 (dynamic_keywords)</h3>
+  <form method="post" action="/settings/keywords" class="inline" style="margin-bottom:12px;">
+    <input name="keyword" placeholder="신규 키워드 (예: a2a)" required />
+    <select name="track_target">
+      <option value="track1">track1</option>
+      <option value="track2">track2</option>
+      <option value="both">both</option>
+    </select>
+    <button type="submit">키워드 추가</button>
+  </form>
+  <table>
+    <thead><tr><th>Keyword</th><th>Target</th><th>Source</th><th>Active</th><th>Toggle</th></tr></thead>
+    <tbody>
+      {% for kw in keywords %}
+      <tr>
+        <td><code>{{ kw.keyword }}</code></td>
+        <td>{{ kw.track_target }}</td>
+        <td>{{ kw.added_source }}</td>
+        <td>{{ "ON" if kw.is_active else "OFF" }}</td>
+        <td>
+          <form method="post" action="/settings/keywords/{{ kw.keyword }}/toggle">
+            <input type="hidden" name="is_active" value="{{ '0' if kw.is_active else '1' }}" />
+            <button type="submit" class="secondary">{{ "비활성화" if kw.is_active else "활성화" }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">누락 원인 오답노트 (missed_viral_logs)</h3>
+  <table>
+    <thead><tr><th>Repo</th><th>Category</th><th>Stars</th><th>Detail</th></tr></thead>
+    <tbody>
+      {% for log in missed_logs %}
+      <tr>
+        <td><a href="{{ log.url }}" target="_blank">{{ log.repo_id }}</a></td>
+        <td><code>{{ log.miss_category }}</code></td>
+        <td>{{ log.stars_at_discovery }}</td>
+        <td>{{ log.diagnostic_detail }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" style="color:var(--muted);">기록된 오답노트가 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}git-my-parts Console{% endblock %}</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: var(--card); border-bottom: 1px solid var(--border); }
+    header nav a { margin-left: 16px; font-weight: 600; }
+    main { max-width: 1200px; margin: 24px auto; padding: 0 20px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+    .card .num { font-size: 1.5rem; font-weight: 700; color: var(--accent); }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+    form.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, select, textarea, button { background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }
+    button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: 600; }
+    button.danger { background: var(--bad); border-color: var(--bad); }
+    button.secondary { background: #334155; border-color: #475569; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #334155; }
+    .badge.ANALYZED { background: #14532d; color: #86efac; }
+    .badge.PENDING { background: #78350f; color: #fde68a; }
+    .badge.SKIPPED { background: #3f3f46; color: #d4d4d8; }
+    .badge.FAILED { background: #7f1d1d; color: #fca5a5; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; color: var(--muted); font-size: 0.85rem; margin-bottom: 4px; }
+    .field input, .field select, .field textarea { width: 100%; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>git-my-parts</strong> <span style="color:var(--muted);font-size:0.85rem;">Parts Catalog &amp; Remote MCP</span></div>
+    <nav>
+      <a href="/">카탈로그</a>
+      <a href="/settings">설정 · 키워드 · 오답노트</a>
+      <a href="/health" target="_blank">Health</a>
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

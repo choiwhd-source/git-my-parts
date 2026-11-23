@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}카탈로그 - git-my-parts{% endblock %}
+{% block content %}
+<div class="cards">
+  <div class="card"><div>전체</div><div class="num">{{ stats.total }}</div></div>
+  <div class="card"><div>ANALYZED</div><div class="num" style="color:var(--ok);">{{ stats.analyzed }}</div></div>
+  <div class="card"><div>PENDING</div><div class="num" style="color:var(--warn);">{{ stats.pending }}</div></div>
+  <div class="card"><div>SKIPPED</div><div class="num" style="color:var(--muted);">{{ stats.skipped }}</div></div>
+  <div class="card"><div>검토 필요</div><div class="num" style="color:var(--bad);">{{ stats.needs_review }}</div></div>
+</div>
+
+<div class="panel">
+  <form method="post" action="/manual" class="inline">
+    <strong>수동 URL P0 등록:</strong>
+    <input name="url" placeholder="https://github.com/owner/repo" style="min-width:320px;flex:1;" required />
+    <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> 즉시 분석</label>
+    <button type="submit">등록 / 진단</button>
+  </form>
+</div>
+
+<div class="panel">
+  <form method="get" action="/" class="inline">
+    <input name="q" value="{{ q }}" placeholder="검색어 (repo, 요약, 키워드)" />
+    <select name="status">
+      <option value="">전체 상태</option>
+      {% for st in ["ANALYZED", "PENDING", "SKIPPED", "FAILED"] %}
+      <option value="{{ st }}" {% if status == st %}selected{% endif %}>{{ st }}</option>
+      {% endfor %}
+    </select>
+    <select name="component_type">
+      <option value="">전체 유형</option>
+      {% for ct in ["Code_Tool", "MCP_Server", "Prompt_Skill", "Planning_Spec_Workflow"] %}
+      <option value="{{ ct }}" {% if component_type == ct %}selected{% endif %}>{{ ct }}</option>
+      {% endfor %}
+    </select>
+    <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="최소 스타" style="width:110px;" />
+    <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> 검토 필요만</label>
+    <button type="submit">필터 적용</button>
+  </form>
+</div>
+
+<div class="panel" style="overflow-x:auto;">
+  <table>
+    <thead>
+      <tr>
+        <th>Repository</th>
+        <th>상태 / 유형</th>
+        <th>Stars</th>
+        <th>점수</th>
+        <th>요약</th>
+        <th>관리</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in parts %}
+      <tr>
+        <td>
+          <a href="/parts/{{ p.repo_id }}"><strong>{{ p.repo_id }}</strong></a><br/>
+          <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>
+        </td>
+        <td>
+          <span class="badge {{ p.status }}">{{ p.status }}</span><br/>
+          <span style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
+          {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
+        </td>
+        <td>{{ p.static_metrics.stars }}</td>
+        <td><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
+        <td style="max-width:420px;">{{ p.one_line_pitch or p.drop_reason or "-" }}</td>
+        <td><a href="/parts/{{ p.repo_id }}">편집</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" style="color:var(--muted);text-align:center;">조건에 맞는 부품이 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

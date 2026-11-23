@@ -15,7 +15,7 @@
   - **동적 확장:** 코드 재배포 없이 SQLite `dynamic_keywords` 테이블에 추가된 신규 유행 키워드(예: `a2a`, `context-engineering`, `spec-kit` 등)를 매 크롤링 시 자동으로 병합하여 쿼리한다.
 - **검증 기준 (1차 필터 — 검증된 인기 프로젝트 전용):**
   - 일반 분야(`Code_Tool` 등): `stars >= 2,000` AND `pushed >= 최근 180일`
-  - 특화 분야(`mcp`, `spec-driven`, `prd`, `claude-code`, `cursorrules`, `embedded`, `stm32`, `firmware`): `stars >= 1,000` AND `pushed >= 최근 180일`
+  - 특화 분야(`mcp`, `spec-driven`, `prd`, `claude-code`, `cursorrules`, `embedded`, `stm32`, `firmware`, `gamedev`, `unity`, `godot`, `unreal`): `stars >= 1,000` AND `pushed >= 최근 180일`
   - *(초기 저스타·단기 바이럴 레포는 자동 수집 대상에서 제외한다)*
 - **GitHub Search API 속도 제한 및 상한 방어:**
   - Search API의 **분당 30회 제한**(Core REST API 5,000 req/hr와 별도)을 준수하기 위해, 키워드는 `OR`로 묶어 쿼리 수를 최소화한다(GitHub 쿼리 길이 256자 및 부울 연산자 5개 제한 준수).
@@ -31,6 +31,7 @@
   - `(local-llm OR ollama OR vllm OR llama.cpp) stars:>2000 pushed:>{TODAY - 180d}`
   - `(embedded OR stm32 OR firmware) (ai OR llm OR mcp) stars:>1000 pushed:>{TODAY - 180d}`
   - `(spec-driven OR prd OR cursorrules OR claude-code OR architecture-decision-record) stars:>1000 pushed:>{TODAY - 180d} archived:false`
+  - `(unity-mcp OR godot-mcp OR unreal-mcp OR gamedev) in:name,description stars:>1000 pushed:>{TODAY - 180d} archived:false`
 - **보조 수집:** 유명 `awesome-mcp-servers`, `awesome-llm-agents`, `awesome-local-ai`, `awesome-cursorrules` 등의 README 링크 파싱 후 위 스타/커밋 기준 통과 시 적재.
 - **우선순위:** `P2`
 

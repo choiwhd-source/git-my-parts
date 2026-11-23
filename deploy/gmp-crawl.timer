@@ -1,0 +1,9 @@
+[Unit]
+Description=Run git-my-parts crawl & heal daily at 02:00 KST (17:00 UTC)
+
+[Timer]
+OnCalendar=*-*-* 17:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

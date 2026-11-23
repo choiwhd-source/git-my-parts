@@ -36,6 +36,16 @@ SortPreference = Literal[
     "cutting_edge",
     "production",
 ]
+AdoptionStatus = Literal["TRIED", "ADOPTED", "DROPPED"]
+
+FEEDBACK_TAGS: dict[str, str] = {
+    "summary_unclear": "요약 불명확",
+    "missing_keywords": "키워드 누락",
+    "wrong_category": "분류 오탐",
+    "overrated": "점수 과대평가",
+    "underrated": "점수 과소평가",
+    "collection_noise": "수집 노이즈",
+}
 
 TAXONOMY_L2_TO_L1: dict[str, TaxonomyL1] = {
     "local_llm.inference_runtime": "Local_LLM",
@@ -162,6 +172,10 @@ DEFAULT_SEED_KEYWORDS: tuple[str, ...] = (
     "claude-code",
     "cursorrules",
     "methodology",
+    "gamedev",
+    "unity",
+    "godot",
+    "unreal",
 )
 
 
@@ -257,6 +271,8 @@ class PartRecord(_FrozenModel):
     drop_reason: str = ""
     use_count: int = Field(default=0, ge=0)
     last_used_at: str | None = None
+    user_rating: float | None = Field(default=None, ge=1.0, le=5.0)
+    adoption_status: AdoptionStatus | None = None
     analyzed_by: str = ""
     is_provisional: bool = False
     needs_review: bool = False
@@ -287,3 +303,15 @@ class MissedViralLog(_FrozenModel):
     repo_topics: list[str] = Field(default_factory=list)
     stars_at_discovery: int = Field(default=0, ge=0)
     recovered_total_score: float = Field(default=0.0, ge=0.0, le=5.0)
+
+
+class PartReview(_FrozenModel):
+    """User satisfaction, adoption status, and troubleshooting note for a part."""
+
+    repo_id: str
+    project_name: str = ""
+    adoption_status: AdoptionStatus = "TRIED"
+    satisfaction: int = Field(ge=1, le=5)
+    feedback_tags: list[str] = Field(default_factory=list)
+    review_note: str = ""
+    created_at: str | None = None

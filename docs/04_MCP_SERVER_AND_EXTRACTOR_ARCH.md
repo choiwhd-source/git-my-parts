@@ -123,6 +123,11 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
   }
   ```
 
+### 2.4 Tool 4: `record_part_review` (실사용 리뷰 및 만족도 기록)
+IDE에서 부품을 실제 프로젝트에 적용해 본 뒤, 만족도·채택 상태·트러블슈팅 메모·AI 피드백 태그를 즉시 기록한다. 기록된 최신 리뷰는 이후 `search_parts` 및 `fetch_part_code`의 `my_review` 필드로 자동 반환되어 AI가 과거 함정 메모를 사전 참고할 수 있게 한다.
+
+- **Parameters:** `repo_id` (`str`), `satisfaction` (`1~5`), `adoption_status` (`'TRIED' | 'ADOPTED' | 'DROPPED'`), `project_name` (`str`, 선택), `review_note` (`str`, 선택), `feedback_tags` (`list[str] | None`, 선택)
+
 ---
 
 ## 3. 추출·슬라이싱 모듈화 및 성능 평가(Benchmark) 규격
@@ -139,7 +144,30 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
 
 ---
 
-## 4. 권장 프로젝트 디렉터리 구조 (`git-my-parts`)
+## 4. Oracle VPS 원격 MCP, 경량 Web 관리 콘솔 및 배포 아키텍처 (Phase 4)
+
+Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 수집·채점(Timer) + 원격 MCP 서빙 + 경량 Web 관리 콘솔**을 동시에 운영한다.
+
+### 4.1 원격 MCP 서버 (`Streamable HTTP / SSE`)
+- 로컬 개발 머신의 IDE(`Cursor`, `Claude Code`, `Antigravity`)에서 Oracle VPS의 `gmp-mcp`에 원격 접속할 수 있도록 `Streamable HTTP` 트랜스포트를 지원한다.
+- **보안:** `GMP_MCP_BEARER_TOKEN` 환경변수를 통한 **Bearer 토큰 인증 필수**(또는 `127.0.0.1`/Tailscale VPN 인터페이스 바인딩 전용).
+
+### 4.2 경량 Web 관리 콘솔 (`FastAPI + Jinja2/HTMX`, `src/git_my_parts/web/`)
+- **저자원 원칙:** 무거운 SPA 빌드/Node 서버 없이 `FastAPI + Jinja2 + HTMX` 서버 사이드 렌더링으로 추가 메모리 30~50MB 이내에서 동작한다.
+- **인증 보호:** 관리자 비밀번호/토큰 기반 세션 쿠키(또는 Basic/Bearer 인증)로 외부 무단 수정 차단.
+- **핵심 관리 기능:**
+  1. **카탈로그 열람·필터:** `status`(`ANALYZED` / `PENDING` / `SKIPPED` / `FAILED`), `needs_review = 1`, `is_provisional = 1`, `component_type`, `taxonomy_l1/l2`, `min_stars`별 조회.
+  2. **부품 수정·보완·정리:** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`, `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`, `SKIPPED ↔ ANALYZED` 상태 전환, 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
+  3. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석) 및 `missed_viral_logs` 누적 이력 확인.
+  4. **동적 설정·키워드 관리:** `system_config`(`gate.min_stars.*`, `threshold.is_valuable.*`, `dedup.cosine_threshold`) 및 `dynamic_keywords` 웹 편집.
+
+### 4.3 Oracle VPS 무인 운영 (`deploy/`)
+- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20` → `gmp heal --pending-limit 20` 순차 실행 후 종료(유휴 시간 RAM 점유 0).
+- `gmp-mcp.service` (`MemoryMax=300M`) & `gmp-web.service` (`MemoryMax=250M`): SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
+
+---
+
+## 5. 권장 프로젝트 디렉터리 구조 (`git-my-parts`)
 
 ```plaintext
 git-my-parts/
@@ -148,15 +176,17 @@ git-my-parts/
 ├── .env.example                    # GITHUB_TOKEN, GEMINI_API_KEY 등 환경변수 템플릿
 ├── docs/                           # Living SDD 상세 사양서
 │   ├── 00_MASTER_PLAN.md           # 전체 마스터 기획서
-│   ├── 01_수집_및_전처리_명세서.md     # 3-Track 수집 & 0토큰 Git Trees 전처리 사양
-│   ├── 02_AI_판단_채점_및_폴백_설계서.md # Decision 1 7대 루브릭 & 4단계 무료 폴백 사양
-│   ├── 03_저장소_및_하이브리드_검색_명세서.md # SQLite + FTS5 + Vector + 동적 루브릭 리랭킹 사양
-│   └── 04_MCP_서버_및_코드_추출_아키텍처.md # FastMCP 3대 툴 & 스마트 지연 추출 아키텍처
+│   ├── 01_COLLECTOR_AND_PREPROCESSOR_SPEC.md # 3-Track 수집 & 0토큰 Git Trees 전처리 사양
+│   ├── 02_AI_SCORING_AND_FALLBACK_DESIGN.md  # Decision 1 7대 루브릭 & 4단계 무료 폴백 사양
+│   ├── 03_STORAGE_AND_HYBRID_SEARCH_SPEC.md  # SQLite + FTS5 + Vector + 동적 루브릭 리랭킹 사양
+│   └── 04_MCP_SERVER_AND_EXTRACTOR_ARCH.md   # FastMCP 3대 툴, 스마트 지연 추출 & Web/VPS 아키텍처
+├── deploy/                         # Oracle VPS systemd 서비스/타이머 및 배포 스크립트 (Phase 4)
 ├── src/
 │   └── git_my_parts/
 │       ├── __init__.py
 │       ├── config.py               # Pydantic Settings 환경 설정
 │       ├── models.py               # 불변 도메인 모델 (Pydantic / Frozen Dataclass)
+│       ├── pipeline.py             # 단일 레포 E2E 분석 오케스트레이터
 │       ├── storage/                # SQLite 카탈로그, FTS5, 벡터 검색, 중복 그룹핑 및 할당량 관리
 │       │   ├── db.py
 │       │   ├── schema.sql
@@ -165,6 +195,7 @@ git-my-parts/
 │       ├── collector/              # Track 1(Trend), Track 2(Evergreen/Awesome), Track 3(Manual/Seed)
 │       │   ├── trending.py
 │       │   ├── evergreen.py
+│       │   ├── migration.py
 │       │   ├── preprocessor.py     # 0토큰 전처리 및 Stage 2a 원시 정적 팩트 추출
 │       │   └── diagnostics.py      # 0토큰 Why Missed? 누락 원인 역추적 진단기
 │       ├── scorer/                 # AI 판단·채점 및 무료 할당량 폴백 엔진
@@ -172,14 +203,17 @@ git-my-parts/
 │       │   ├── decision_scorer.py  # Stage 3a Gemini Decision 1 정성 평가 & 핵심 파일 선택
 │       │   ├── rubric_blender.py   # AI 정성(3.5) + Python 팩트(3.5) 7대 루브릭 결합
 │       │   ├── summarizer.py       # 통과본 한/영 3줄 요약 및 임베딩 생성
-│       │   ├── fallback_chain.py   # Tier 1~4 폴백 라우터 & Self-Healing 워커
+│       │   ├── fallback_chain.py   # Tier 1~4 폴백 라우터
+│       │   ├── self_healing.py     # P0->P1->P2 큐 처리 및 provisional 재채점 워커
 │       │   └── self_audit.py       # 월간 4대 지표 SQL 집계 및 보강 리포트 (Phase 4)
 │       ├── extractor/              # GitHub Raw 지연 추출, SHA 폴백, 다중 언어 슬라이싱, LRU 캐시
 │       │   ├── code_fetcher.py
 │       │   └── slicer.py
 │       ├── mcp_server/             # FastMCP 기반 IDE 연동 서버 (gmp-mcp)
 │       │   └── server.py
-│       └── cli.py                  # CLI 진입점 (gmp crawl, gmp score, gmp search, gmp mcp, gmp eval)
+│       ├── web/                    # 경량 FastAPI + Jinja2/HTMX 웹 관리 콘솔 (Phase 4)
+│       │   └── app.py
+│       └── cli.py                  # CLI 진입점 (gmp crawl, migrate-vault, heal, analyze, eval)
 ├── eval/                           # 모듈별 독립 성능 평가(Benchmark) 하네스 및 Golden Dataset
 │   ├── runner.py
 │   └── datasets/

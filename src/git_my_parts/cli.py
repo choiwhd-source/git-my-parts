@@ -79,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     heal_parser.add_argument(
         "--provisional-limit", type=int, default=5, help="Max provisional items to upgrade"
     )
+
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Run unified Web management console + remote /mcp ASGI server",
+    )
+    serve_parser.add_argument("--host", default=None, help="Bind host (default from Settings)")
+    serve_parser.add_argument("--port", type=int, default=None, help="Bind port (default 8765)")
     return parser
 
 
@@ -186,6 +193,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
+        return 0
+
+    if args.command == "serve":
+        import uvicorn
+
+        from git_my_parts.web.app import create_web_app
+
+        settings = get_settings()
+        host = args.host or settings.server_host
+        port = args.port or settings.server_port
+        app = create_web_app()
+        uvicorn.run(app, host=host, port=port)
         return 0
 
     return 0

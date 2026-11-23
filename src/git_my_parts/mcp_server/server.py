@@ -14,7 +14,7 @@ from git_my_parts.collector.diagnostics import (
 from git_my_parts.config import get_settings
 from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
 from git_my_parts.extractor.slicer import SliceMode
-from git_my_parts.models import PartRecord, SortPreference
+from git_my_parts.models import AdoptionStatus, PartRecord, PartReview, SortPreference
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.storage.hybrid_search import HybridSearchEngine, SearchFilters
 
@@ -153,11 +153,36 @@ class PartsMcpService:
             fetched_files.append(item.model_dump())
 
         self.db.increment_use_count(repo_id)
+        latest_review = self.db.get_latest_review(repo_id)
         return {
             "repo_id": repo_id,
             "mode": mode,
             "files": fetched_files,
+            "my_review": latest_review.model_dump() if latest_review else None,
         }
+
+    async def record_part_review(
+        self,
+        repo_id: str,
+        satisfaction: int,
+        adoption_status: AdoptionStatus = "ADOPTED",
+        project_name: str = "",
+        review_note: str = "",
+        feedback_tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Record practical usage satisfaction, adoption status, and troubleshooting notes."""
+        if self.db.get_part(repo_id) is None:
+            raise ValueError(f"Repository not found in catalog: {repo_id!r}")
+        review = PartReview(
+            repo_id=repo_id,
+            project_name=project_name,
+            adoption_status=adoption_status,
+            satisfaction=satisfaction,
+            feedback_tags=list(feedback_tags or []),
+            review_note=review_note,
+        )
+        review_id = self.db.add_part_review(review)
+        return {"review_id": review_id, **review.model_dump()}
 
     async def add_manual_repo(
         self,
@@ -289,6 +314,25 @@ def create_mcp_server(service: PartsMcpService | None = None) -> FastMCP:
     ) -> dict[str, Any]:
         """Diagnose why a GitHub repo was missed and queue/analyze it with P0 priority."""
         return await service.add_manual_repo(url=url, analyze_now=analyze_now)
+
+    @mcp.tool
+    async def record_part_review(
+        repo_id: str,
+        satisfaction: int,
+        adoption_status: AdoptionStatus = "ADOPTED",
+        project_name: str = "",
+        review_note: str = "",
+        feedback_tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Record real-world usage review, satisfaction (1-5), and troubleshooting notes."""
+        return await service.record_part_review(
+            repo_id=repo_id,
+            satisfaction=satisfaction,
+            adoption_status=adoption_status,
+            project_name=project_name,
+            review_note=review_note,
+            feedback_tags=feedback_tags,
+        )
 
     return mcp
 
