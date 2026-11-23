@@ -1,5 +1,8 @@
+import asyncio
 from pathlib import Path
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
@@ -639,3 +642,188 @@ def test_web_pending_one_click_analyze_and_batch_heal(tmp_path: Path) -> None:
         scored_two = db.get_part("o/pending-two")
         assert scored_two is not None
         assert scored_two.status == "ANALYZED"
+
+
+@pytest.mark.asyncio
+async def test_web_consecutive_analyze_concurrency_cap_and_guards(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "concurrent.db")
+    db.initialize()
+    for idx in range(1, 6):
+        db.upsert_part(
+            PartRecord(
+                repo_id=f"o/p{idx}",
+                url=f"https://github.com/o/p{idx}",
+                source_track="evergreen",
+                priority="P2",
+                status="PENDING",
+            )
+        )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/already",
+            url="https://github.com/o/already",
+            status="ANALYZED",
+            scores=RubricScores(total_score=4.5),
+            one_line_pitch="Existing analyzed pitch",
+        )
+    )
+
+    active = 0
+    peak_active = 0
+    calls: list[str] = []
+    fail_once = {"o/p5": True}
+
+    class _ConcurrentStubAnalyzer:
+        async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            nonlocal active, peak_active
+            calls.append(repo_id)
+            active += 1
+            peak_active = max(peak_active, active)
+            try:
+                await asyncio.sleep(0.05)
+                if fail_once.pop(repo_id, False):
+                    raise RuntimeError("transient error")
+                cur = db.get_part(repo_id)
+                updated = (cur or PartRecord(repo_id=repo_id, url=url)).model_copy(
+                    update={
+                        "status": "ANALYZED",
+                        "component_type": "MCP_Server",
+                        "scores": RubricScores(total_score=4.15, confidence=0.85),
+                        "one_line_pitch": f"Pitch for {repo_id}",
+                    }
+                )
+                db.upsert_part(updated)
+                return updated
+            finally:
+                active -= 1
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=_ConcurrentStubAnalyzer(),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123", "Accept": "application/json"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Fire 5 concurrent requests: default cap is 3, p5 fails once to test cleanup
+        resps = await asyncio.gather(
+            *[
+                client.post(f"/parts/o/p{idx}/analyze", headers=headers)
+                for idx in range(1, 5)
+            ]
+        )
+        assert all(r.status_code == 200 for r in resps)
+        assert 1 <= peak_active <= 3
+
+        payload0 = resps[0].json()
+        assert payload0["repo_id"] == "o/p1"
+        assert payload0["status"] == "ANALYZED"
+        assert payload0["display_status"] == "ANALYZED"
+        assert payload0["component_type"] == "MCP_Server"
+        assert payload0["total_score"] == 4.15
+        assert payload0["one_line_pitch"] == "Pitch for o/p1"
+        assert payload0["detail_url"] == "/parts/o/p1"
+        assert "drop_summary" in payload0
+        assert "drop_stage_label" in payload0
+
+        # 2. Already-ANALYZED repo is a No-Op (does not call analyzer again)
+        calls_before = len(calls)
+        noop_resp = await client.post("/parts/o/already/analyze", headers=headers)
+        assert noop_resp.status_code == 200
+        assert noop_resp.json()["one_line_pitch"] == "Existing analyzed pitch"
+        assert len(calls) == calls_before
+
+        # 3. Exception releases semaphore and in_flight_repos so retry succeeds
+        with pytest.raises(RuntimeError, match="transient error"):
+            await client.post("/parts/o/p5/analyze", headers=headers)
+        retry_resp = await client.post("/parts/o/p5/analyze", headers=headers)
+        assert retry_resp.status_code == 200
+        assert retry_resp.json()["status"] == "ANALYZED"
+
+
+@pytest.mark.asyncio
+async def test_web_analyze_in_flight_duplicate_and_custom_cap(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "inflight.db")
+    db.initialize()
+    for idx in range(1, 5):
+        db.upsert_part(
+            PartRecord(
+                repo_id=f"o/c{idx}",
+                url=f"https://github.com/o/c{idx}",
+                status="PENDING",
+            )
+        )
+
+    gate = asyncio.Event()
+    entered_c1 = asyncio.Event()
+    active = 0
+    peak_active = 0
+    c1_calls = 0
+
+    class _GatedAnalyzer:
+        async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            nonlocal active, peak_active, c1_calls
+            active += 1
+            peak_active = max(peak_active, active)
+            try:
+                if repo_id == "o/c1":
+                    c1_calls += 1
+                    entered_c1.set()
+                    await gate.wait()
+                else:
+                    await asyncio.sleep(0.05)
+                rec = PartRecord(
+                    repo_id=repo_id,
+                    url=url,
+                    status="ANALYZED",
+                    scores=RubricScores(total_score=4.0),
+                    one_line_pitch="Done",
+                )
+                db.upsert_part(rec)
+                return rec
+            finally:
+                active -= 1
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=_GatedAnalyzer(),
+    )
+    app = create_web_app(
+        db=db,
+        service=service,
+        bearer_token="secret123",
+        max_concurrent_analyses=2,
+    )
+    headers = {"Authorization": "Bearer secret123", "Accept": "application/json"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first_task = asyncio.create_task(client.post("/parts/o/c1/analyze", headers=headers))
+        await entered_c1.wait()
+
+        dup_resp = await client.post("/parts/o/c1/analyze", headers=headers)
+        assert dup_resp.status_code == 409
+        assert dup_resp.json()["already_running"] is True
+        assert c1_calls == 1
+
+        gate.set()
+        first_resp = await first_task
+        assert first_resp.status_code == 200
+
+        # Verify custom max_concurrent_analyses=2 cap
+        peak_active = 0
+        batch = await asyncio.gather(
+            *[client.post(f"/parts/o/c{idx}/analyze", headers=headers) for idx in (2, 3, 4)]
+        )
+        assert all(r.status_code == 200 for r in batch)
+        assert peak_active == 2
+
+        # Dashboard HTML contains inline fetch hook & data-cell attributes
+        dash = await client.get("/", headers={"Authorization": "Bearer secret123"})
+        assert dash.status_code == 200
+        assert "inline-analyze-form" in dash.text
+        assert 'data-cell="status"' in dash.text
+        assert "pageshow" in dash.text

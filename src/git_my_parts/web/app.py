@@ -1,5 +1,6 @@
 """Single-process ASGI application hosting the Web management console and remote /mcp."""
 
+import asyncio
 import hmac
 from pathlib import Path
 from typing import Annotated, Any
@@ -35,6 +36,7 @@ from git_my_parts.storage.db import CatalogDB
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
+DEFAULT_MAX_CONCURRENT_ANALYSES = 3
 
 
 def _split_lines(raw: str) -> list[str]:
@@ -162,11 +164,31 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
     }
 
 
+def _part_analyze_payload(part: PartRecord) -> dict[str, Any]:
+    """Build JSON payload for inline dashboard row updates after analysis."""
+    drop_info = explain_drop_reason(part) if part.status == "SKIPPED" else None
+    return {
+        "repo_id": part.repo_id,
+        "status": part.status,
+        "display_status": get_display_status(part),
+        "component_type": part.component_type,
+        "total_score": round(part.scores.total_score, 2),
+        "one_line_pitch": part.one_line_pitch,
+        "drop_reason": part.drop_reason,
+        "drop_summary": drop_info["summary"] if drop_info else "",
+        "drop_stage_label": drop_info["stage_label"] if drop_info else "",
+        "needs_review": part.needs_review,
+        "confidence_pct": round(part.scores.confidence * 100),
+        "detail_url": f"/parts/{part.repo_id}",
+    }
+
+
 def create_web_app(
     *,
     db: CatalogDB | None = None,
     service: PartsMcpService | None = None,
     bearer_token: str | None = None,
+    max_concurrent_analyses: int = DEFAULT_MAX_CONCURRENT_ANALYSES,
 ) -> FastAPI:
     """Build the unified FastAPI + FastMCP ASGI application."""
     settings = get_settings()
@@ -212,6 +234,8 @@ def create_web_app(
 
     app = FastAPI(title="git-my-parts", lifespan=mcp_app.lifespan)
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    analyze_semaphore = asyncio.Semaphore(max(1, max_concurrent_analyses))
+    in_flight_repos: set[str] = set()
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Response:
@@ -485,16 +509,49 @@ def create_web_app(
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
     @app.post("/parts/{repo_id:path}/analyze")
-    async def part_analyze_now(repo_id: str, next_url: str = Form("")) -> Response:
+    async def part_analyze_now(
+        request: Request, repo_id: str, next_url: str = Form("")
+    ) -> Response:
         if service.manual_analyzer is None:
             raise HTTPException(status_code=501, detail="Analyze requires GEMINI_API_KEY")
-        await service.manual_analyzer.analyze(repo_id, f"https://github.com/{repo_id}")
+
+        wants_json = "application/json" in request.headers.get("accept", "").lower()
         clean_next = next_url.strip()
         target = (
             clean_next
             if clean_next.startswith("/") and not clean_next.startswith("//")
             else f"/parts/{repo_id}?notice=analyzed"
         )
+
+        if repo_id in in_flight_repos:
+            if wants_json:
+                return JSONResponse(
+                    {"repo_id": repo_id, "status": "IN_PROGRESS", "already_running": True},
+                    status_code=409,
+                )
+            return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+
+        existing = db.get_part(repo_id)
+        if existing is not None and existing.status == "ANALYZED":
+            return (
+                JSONResponse(_part_analyze_payload(existing))
+                if wants_json
+                else RedirectResponse(url=target, status_code=303)
+            )
+
+        # Register before awaiting the semaphore so concurrent duplicates for the same repo see it.
+        in_flight_repos.add(repo_id)
+        try:
+            async with analyze_semaphore:
+                part = await service.manual_analyzer.analyze(
+                    repo_id, f"https://github.com/{repo_id}"
+                )
+        finally:
+            in_flight_repos.discard(repo_id)
+
+        if wants_json:
+            final_part = db.get_part(repo_id) or part
+            return JSONResponse(_part_analyze_payload(final_part))
         return RedirectResponse(url=target, status_code=303)
 
     @app.post("/parts/{repo_id:path}/rescue")

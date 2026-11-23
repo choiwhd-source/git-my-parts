@@ -111,16 +111,16 @@
           <br/>
           <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>
         </td>
-        <td>
+        <td data-cell="status">
           {% set st_disp = display_statuses.get(p.repo_id, p.status) %}
           <span class="badge {{ st_disp }}">{{ st_disp }}</span><br/>
-          <span style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
+          <span class="comp-type" style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
           {% if p.needs_review %}<br/><span style="font-size:0.76rem;color:var(--warn);">검토 필요 (AI 확신도 {{ "%.0f"|format(p.scores.confidence * 100) }}% &lt; 60%)</span>{% endif %}
           {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
         </td>
         <td>{{ p.static_metrics.stars }}</td>
-        <td><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
-        <td style="max-width:420px;">
+        <td data-cell="score"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
+        <td data-cell="summary" style="max-width:420px;">
           {% if p.status == "SKIPPED" and drop_explanations.get(p.repo_id) %}
             {% set d = drop_explanations[p.repo_id] %}
             <div><strong>{{ d.summary }}</strong></div>
@@ -129,10 +129,10 @@
             {{ p.one_line_pitch or p.drop_reason or "-" }}
           {% endif %}
         </td>
-        <td>
+        <td data-cell="actions">
           <a href="/parts/{{ p.repo_id }}">편집</a>
           {% if p.status in ["PENDING", "FAILED"] %}
-          <form method="post" action="/parts/{{ p.repo_id }}/analyze" style="margin-top:6px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='분석 중...';">
+          <form method="post" action="/parts/{{ p.repo_id }}/analyze" class="inline-analyze-form" style="margin-top:6px;">
             <button type="submit" class="analyze-btn" data-label="지금 AI 분석" style="padding:3px 8px;font-size:0.75rem;">지금 AI 분석</button>
           </form>
           {% endif %}
@@ -160,6 +160,90 @@ function setSort(val) {
   }
   return false;
 }
+
+document.querySelectorAll("form.inline-analyze-form").forEach(function (form) {
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var btn = form.querySelector("button[type=submit]");
+    var row = form.closest("tr");
+    if (!btn || !row) return;
+    btn.disabled = true;
+    btn.textContent = "분석 중...";
+    try {
+      var resp = await fetch(form.action, {
+        method: "POST",
+        headers: { "Accept": "application/json" },
+        body: new FormData(form),
+        credentials: "same-origin",
+      });
+      if (resp.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      if (resp.status === 409) {
+        btn.textContent = "이미 분석 중...";
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error("HTTP " + resp.status);
+      }
+      var data = await resp.json();
+
+      var statusCell = row.querySelector('[data-cell="status"]');
+      if (statusCell) {
+        var badge = statusCell.querySelector(".badge");
+        if (badge) {
+          badge.className = "badge " + data.display_status;
+          badge.textContent = data.display_status;
+        }
+        var comp = statusCell.querySelector(".comp-type");
+        if (comp) {
+          comp.textContent = data.component_type || "";
+        }
+      }
+
+      var scoreCell = row.querySelector('[data-cell="score"] strong');
+      if (scoreCell) {
+        scoreCell.textContent = Number(data.total_score || 0).toFixed(2);
+      }
+
+      var summaryCell = row.querySelector('[data-cell="summary"]');
+      if (summaryCell) {
+        summaryCell.textContent = "";
+        if (data.status === "SKIPPED" && data.drop_summary) {
+          var titleDiv = document.createElement("div");
+          var strong = document.createElement("strong");
+          strong.textContent = data.drop_summary;
+          titleDiv.appendChild(strong);
+          var subDiv = document.createElement("div");
+          subDiv.style.color = "var(--muted)";
+          subDiv.style.fontSize = "0.78rem";
+          subDiv.textContent = (data.drop_stage_label || "") + " · " + (data.drop_reason || "");
+          summaryCell.appendChild(titleDiv);
+          summaryCell.appendChild(subDiv);
+        } else {
+          summaryCell.textContent = data.one_line_pitch || data.drop_reason || "-";
+        }
+      }
+
+      if (data.status === "ANALYZED" || data.status === "SKIPPED") {
+        var doneSpan = document.createElement("div");
+        doneSpan.style.color = "var(--ok)";
+        doneSpan.style.fontSize = "0.75rem";
+        doneSpan.style.marginTop = "4px";
+        doneSpan.textContent = "완료";
+        form.replaceWith(doneSpan);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "재시도";
+      }
+    } catch (_err) {
+      btn.disabled = false;
+      btn.textContent = "오류 · 재시도";
+    }
+  });
+});
+
 window.addEventListener("pageshow", function () {
   var form = document.getElementById("manual-form");
   if (!form) return;
