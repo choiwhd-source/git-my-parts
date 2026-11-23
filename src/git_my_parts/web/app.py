@@ -9,6 +9,8 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from git_my_parts.collector.diagnostics import parse_github_repo_id
+from git_my_parts.collector.evergreen import AwesomeSeedHarvester
 from git_my_parts.config import get_settings
 from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
 from git_my_parts.mcp_server.server import (
@@ -103,7 +105,10 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
                 f"현재 스타 {part.static_metrics.stars:,}개로 수집 최소 기준을 넘지 못했습니다."
             )
         elif raw_reason == "awesome_link_list":
-            bullets.append("독립 실행 가능한 코드/스킬보다 외부 GitHub 링크 비중이 높습니다.")
+            bullets.append(
+                "독립 부품이 아닌 링크 모음집(Seed List)으로 분류되어 "
+                "설정 페이지의 Awesome 씨앗 목록에 자동 편입되었습니다."
+            )
         return {
             "stage_label": "2단계 정적 필터 (0토큰)",
             "summary": summary,
@@ -333,15 +338,68 @@ def create_web_app(
         return templates.TemplateResponse(request, "audit.html", {"report": report})
 
     @app.get("/settings", response_class=HTMLResponse)
-    async def settings_page(request: Request) -> Response:
+    async def settings_page(request: Request, harvest_notice: str = "") -> Response:
         return templates.TemplateResponse(
             request,
             "settings.html",
             {
                 "configs": db.list_all_config(),
                 "keywords": db.list_all_keywords(),
+                "awesome_seeds": db.list_all_awesome_seeds(),
                 "missed_logs": db.list_missed_viral_logs(limit=50),
+                "harvest_notice": harvest_notice,
             },
+        )
+
+    @app.post("/settings/seeds")
+    async def add_seed(
+        url_or_repo: str = Form(...),
+        domain_label: str = Form("커스텀 씨앗"),
+        domain_query: str = Form("mcp OR agent OR skill"),
+    ) -> Response:
+        raw = url_or_repo.strip()
+        if raw.startswith("http://") or raw.startswith("https://"):
+            try:
+                repo_id = parse_github_repo_id(raw)
+            except ValueError as exc:
+                return RedirectResponse(
+                    url=f"/settings?harvest_notice={quote(f'오류: {exc}')}",
+                    status_code=303,
+                )
+        else:
+            parts = [p for p in raw.split("/") if p]
+            if len(parts) < 2:
+                err_q = quote("오류: owner/repo 형식으로 입력하세요.")
+                return RedirectResponse(
+                    url=f"/settings?harvest_notice={err_q}",
+                    status_code=303,
+                )
+            repo_id = f"{parts[0]}/{parts[1].removesuffix('.git')}"
+        db.add_awesome_seed(
+            repo_id,
+            domain_label=domain_label,
+            domain_query=domain_query,
+            is_active=True,
+            source="manual",
+        )
+        return RedirectResponse(url="/settings", status_code=303)
+
+    @app.post("/settings/seeds/{repo_id:path}/toggle")
+    async def toggle_seed(repo_id: str, is_active: str = Form(...)) -> Response:
+        db.toggle_awesome_seed(repo_id, is_active=is_active == "1")
+        return RedirectResponse(url="/settings", status_code=303)
+
+    @app.post("/settings/seeds/{repo_id:path}/harvest")
+    async def harvest_seed(repo_id: str, limit: int = Form(3)) -> Response:
+        harvester = AwesomeSeedHarvester(db=db, github_token=settings.github_token)
+        safe_limit = max(1, min(20, limit))
+        queued = await harvester.harvest_seed(repo_id, limit=safe_limit)
+        msg = f"{repo_id}에서 신규 검증 후보 {len(queued)}건을 PENDING 큐에 추가했습니다."
+        if queued:
+            msg += f" ({', '.join(queued)})"
+        return RedirectResponse(
+            url=f"/settings?harvest_notice={quote(msg)}",
+            status_code=303,
         )
 
     @app.post("/settings/config")

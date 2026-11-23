@@ -178,6 +178,16 @@ DEFAULT_SEED_KEYWORDS: tuple[str, ...] = (
     "unreal",
 )
 
+DEFAULT_AWESOME_SEEDS: tuple[tuple[str, str, str, int], ...] = (
+    ("punkpeye/awesome-mcp-servers", "MCP 서버", "mcp", 1),
+    ("hesreallyhim/awesome-claude-code", "코딩 에이전트/스킬", "claude-code OR agent OR skill", 1),
+    ("ComposioHQ/awesome-claude-skills", "에이전트 스킬", "claude OR skill", 0),
+    ("VoltAgent/awesome-claude-code-subagents", "서브에이전트/룰", "claude-code OR subagent", 0),
+    ("PatrickJS/awesome-cursorrules", "AI 코딩 룰셋", "cursorrules OR prompt", 0),
+    ("Calinou/awesome-godot", "게임 개발 (Godot)", "godot OR gamedev", 0),
+    ("insthync/awesome-unity3d", "게임 개발 (Unity)", "unity OR unity3d OR gamedev", 0),
+)
+
 
 def derive_taxonomy_l1(taxonomy_l2: str) -> TaxonomyL1:
     """Deterministically map a canonical taxonomy_l2 code to its parent L1 category."""

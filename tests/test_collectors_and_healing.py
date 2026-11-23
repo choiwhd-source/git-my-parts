@@ -5,8 +5,10 @@ from pathlib import Path
 import httpx
 
 from git_my_parts.collector.evergreen import (
+    AwesomeSeedHarvester,
     EvergreenCollector,
     build_evergreen_queries,
+    compute_seed_delta_repos,
     extract_awesome_github_repos,
 )
 from git_my_parts.collector.migration import migrate_vault_seed
@@ -225,3 +227,107 @@ async def test_self_healing_worker_priority_retry_and_provisional_upgrade(tmp_pa
     heal_res = await worker.heal_provisional_parts(limit=5)
     assert heal_res.upgraded == 1
     assert db.get_part("o/prov").is_provisional is False  # type: ignore[union-attr]
+
+
+async def test_awesome_seed_harvester_two_stage_intersection_and_snapshot_diff(
+    tmp_path: Path,
+) -> None:
+    db = CatalogDB(tmp_path / "seeds.db")
+    db.initialize()
+
+    seeds = db.list_all_awesome_seeds()
+    assert len(seeds) == 7
+    active_ids = [s["repo_id"] for s in seeds if s["is_active"]]
+    assert active_ids == ["hesreallyhim/awesome-claude-code", "punkpeye/awesome-mcp-servers"]
+
+    readme_v1 = """
+    # Awesome MCP
+    - https://github.com/upstash/context7
+    - https://github.com/tiny/five-star-repo
+    """
+    readme_v2 = readme_v1 + "\n- https://github.com/neworg/viral-mcp\n"
+    state = {"readme": readme_v1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "raw.githubusercontent.com/punkpeye/awesome-mcp-servers" in url:
+            return httpx.Response(200, text=state["readme"])
+        if "/search/repositories" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "full_name": "upstash/context7",
+                            "html_url": "https://github.com/upstash/context7",
+                            "default_branch": "main",
+                            "stargazers_count": 65000,
+                            "forks_count": 3000,
+                            "language": "TypeScript",
+                        },
+                        {
+                            "full_name": "unrelated/not-in-awesome",
+                            "html_url": "https://github.com/unrelated/not-in-awesome",
+                            "default_branch": "main",
+                            "stargazers_count": 50000,
+                            "forks_count": 2000,
+                            "language": "Python",
+                        },
+                    ]
+                },
+            )
+        if url.endswith("/repos/neworg/viral-mcp"):
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "neworg/viral-mcp",
+                    "html_url": "https://github.com/neworg/viral-mcp",
+                    "default_branch": "main",
+                    "stargazers_count": 2400,
+                    "forks_count": 120,
+                    "language": "Python",
+                    "pushed_at": "2026-11-20T00:00:00Z",
+                    "archived": False,
+                },
+            )
+        return httpx.Response(404)
+
+    harvester = AwesomeSeedHarvester(
+        db=db,
+        transport=httpx.MockTransport(handler),
+    )
+
+    # Stage 1: Initial harvest uses Reverse Intersection (1 search call) + saves snapshot
+    q1 = await harvester.harvest_seed(
+        "punkpeye/awesome-mcp-servers",
+        limit=3,
+        reference_date=date(2026, 11, 23),
+    )
+    assert q1 == ["upstash/context7"]
+    assert db.get_part("upstash/context7") is not None
+    assert db.get_part("unrelated/not-in-awesome") is None
+    seed_info = db.get_awesome_seed("punkpeye/awesome-mcp-servers")
+    assert seed_info is not None
+    assert len(seed_info["snapshot_repos"]) == 2
+    assert seed_info["harvested_count"] == 1
+
+    # Stage 2: Weekly Snapshot Diff checks only the newly added link (neworg/viral-mcp)
+    state["readme"] = readme_v2
+    delta = compute_seed_delta_repos(
+        extract_awesome_github_repos(readme_v2),
+        seed_info["snapshot_repos"],
+        seed_repo_id="punkpeye/awesome-mcp-servers",
+    )
+    assert delta == ["neworg/viral-mcp"]
+
+    q2 = await harvester.harvest_seed(
+        "punkpeye/awesome-mcp-servers",
+        limit=3,
+        reference_date=date(2026, 11, 23),
+    )
+    assert q2 == ["neworg/viral-mcp"]
+    assert db.get_part("neworg/viral-mcp") is not None
+    seed_after = db.get_awesome_seed("punkpeye/awesome-mcp-servers")
+    assert seed_after is not None
+    assert len(seed_after["snapshot_repos"]) == 3
+    assert seed_after["harvested_count"] == 2

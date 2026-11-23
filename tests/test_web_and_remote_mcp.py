@@ -111,10 +111,34 @@ def test_web_console_auth_crud_fts_settings_and_remote_mcp(tmp_path: Path) -> No
         assert fts_row is not None
         assert fts_row[0] == "Updated FastMCP pitch"
 
-        # 5. Settings, config, keyword toggle, and missed logs
+        # 5. Settings, config, keyword toggle, awesome seeds, and missed logs
         settings_page = client.get("/settings", headers=headers)
         assert settings_page.status_code == 200
         assert "o/missed" in settings_page.text
+        assert "punkpeye/awesome-mcp-servers" in settings_page.text
+        assert "Calinou/awesome-godot" in settings_page.text
+
+        seed_add = client.post(
+            "/settings/seeds",
+            headers=headers,
+            data={
+                "url_or_repo": "https://github.com/avelino/awesome-go",
+                "domain_label": "Go 생태계",
+                "domain_query": "golang OR mcp",
+            },
+            follow_redirects=False,
+        )
+        assert seed_add.status_code == 303
+        assert db.get_awesome_seed("avelino/awesome-go") is not None
+
+        seed_tog = client.post(
+            "/settings/seeds/avelino/awesome-go/toggle",
+            headers=headers,
+            data={"is_active": "0"},
+            follow_redirects=False,
+        )
+        assert seed_tog.status_code == 303
+        assert db.get_awesome_seed("avelino/awesome-go")["is_active"] is False  # type: ignore[index]
 
         cfg_resp = client.post(
             "/settings/config",

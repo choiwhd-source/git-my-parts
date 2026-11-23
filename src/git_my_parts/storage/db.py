@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from git_my_parts.models import (
+    DEFAULT_AWESOME_SEEDS,
     DEFAULT_SEED_KEYWORDS,
     DEFAULT_SYSTEM_CONFIG,
     MissedViralLog,
@@ -103,6 +104,15 @@ class CatalogDB:
                     VALUES (?, 'track1', 1, 'seed')
                     """,
                     (keyword,),
+                )
+            for repo_id, label, query, active in DEFAULT_AWESOME_SEEDS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO awesome_seeds (
+                        repo_id, url, domain_label, domain_query, is_active, added_source
+                    ) VALUES (?, ?, ?, ?, ?, 'seed')
+                    """,
+                    (repo_id, f"https://github.com/{repo_id}", label, query, active),
                 )
 
     def upsert_part(self, record: PartRecord) -> None:
@@ -679,6 +689,127 @@ class CatalogDB:
                     added_source = excluded.added_source
                 """,
                 (keyword, track_target, source),
+            )
+
+    def list_all_awesome_seeds(self) -> list[dict[str, object]]:
+        """Return all rows from awesome_seeds ordered by active status and repo_id."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT repo_id, url, domain_label, domain_query, is_active,
+                       snapshot_repos_json, last_harvested_at, harvested_count, added_source
+                FROM awesome_seeds
+                ORDER BY is_active DESC, repo_id ASC
+                """
+            ).fetchall()
+        result: list[dict[str, object]] = []
+        for r in rows:
+            snap = json.loads(str(r["snapshot_repos_json"] or "[]"))
+            result.append(
+                {
+                    "repo_id": str(r["repo_id"]),
+                    "url": str(r["url"]),
+                    "domain_label": str(r["domain_label"]),
+                    "domain_query": str(r["domain_query"]),
+                    "is_active": bool(r["is_active"]),
+                    "snapshot_count": len(snap),
+                    "last_harvested_at": r["last_harvested_at"],
+                    "harvested_count": int(r["harvested_count"]),
+                    "added_source": str(r["added_source"]),
+                }
+            )
+        return result
+
+    def get_awesome_seed(self, repo_id: str) -> dict[str, object] | None:
+        """Fetch a single awesome_seeds entry including parsed snapshot_repos list."""
+        with self.connect() as conn:
+            r = conn.execute(
+                """
+                SELECT repo_id, url, domain_label, domain_query, is_active,
+                       snapshot_repos_json, last_harvested_at, harvested_count, added_source
+                FROM awesome_seeds
+                WHERE LOWER(repo_id) = LOWER(?)
+                """,
+                (repo_id,),
+            ).fetchone()
+        if r is None:
+            return None
+        snap = json.loads(str(r["snapshot_repos_json"] or "[]"))
+        return {
+            "repo_id": str(r["repo_id"]),
+            "url": str(r["url"]),
+            "domain_label": str(r["domain_label"]),
+            "domain_query": str(r["domain_query"]),
+            "is_active": bool(r["is_active"]),
+            "snapshot_repos": [str(x) for x in snap],
+            "last_harvested_at": r["last_harvested_at"],
+            "harvested_count": int(r["harvested_count"]),
+            "added_source": str(r["added_source"]),
+        }
+
+    def add_awesome_seed(
+        self,
+        repo_id: str,
+        *,
+        domain_label: str = "커스텀 씨앗",
+        domain_query: str = "mcp OR agent OR skill",
+        is_active: bool = True,
+        source: str = "manual",
+    ) -> None:
+        """Insert or update an awesome-* seed repository."""
+        clean_id = repo_id.strip()
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO awesome_seeds (
+                    repo_id, url, domain_label, domain_query, is_active, added_source
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id) DO UPDATE SET
+                    domain_label = excluded.domain_label,
+                    domain_query = excluded.domain_query,
+                    is_active = excluded.is_active,
+                    added_source = excluded.added_source
+                """,
+                (
+                    clean_id,
+                    f"https://github.com/{clean_id}",
+                    domain_label.strip() or "커스텀 씨앗",
+                    domain_query.strip() or "mcp OR agent OR skill",
+                    int(is_active),
+                    source,
+                ),
+            )
+
+    def toggle_awesome_seed(self, repo_id: str, is_active: bool) -> bool:
+        """Enable or disable an awesome-* seed repository."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "UPDATE awesome_seeds SET is_active = ? WHERE LOWER(repo_id) = LOWER(?)",
+                (int(is_active), repo_id),
+            )
+            return cur.rowcount > 0
+
+    def record_seed_harvest(
+        self,
+        repo_id: str,
+        snapshot_repos: list[str],
+        newly_queued_count: int,
+    ) -> None:
+        """Update snapshot_repos_json, harvested_count, and last_harvested_at for a seed."""
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                UPDATE awesome_seeds
+                SET snapshot_repos_json = ?,
+                    harvested_count = harvested_count + ?,
+                    last_harvested_at = CURRENT_TIMESTAMP
+                WHERE LOWER(repo_id) = LOWER(?)
+                """,
+                (
+                    json.dumps(snapshot_repos, ensure_ascii=False),
+                    max(0, newly_queued_count),
+                    repo_id,
+                ),
             )
 
 

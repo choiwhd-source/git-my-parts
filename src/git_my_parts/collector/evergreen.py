@@ -56,6 +56,178 @@ def extract_awesome_github_repos(readme_text: str) -> list[str]:
     return repos
 
 
+def compute_seed_delta_repos(
+    current_repos: list[str],
+    snapshot_repos: list[str],
+    *,
+    seed_repo_id: str = "",
+) -> list[str]:
+    """Compute newly added repos (S_current \\ S_snapshot) excluding the seed repo itself."""
+    snap_lower = {r.lower() for r in snapshot_repos}
+    seed_lower = seed_repo_id.lower()
+    return [
+        r
+        for r in current_repos
+        if r.lower() not in snap_lower and r.lower() != seed_lower
+    ]
+
+
+class AwesomeSeedHarvester:
+    """Track 2b 2-stage fast harvester (Reverse Intersection + Weekly Snapshot Diff)."""
+
+    def __init__(
+        self,
+        db: CatalogDB,
+        *,
+        github_token: str = "",
+        transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None,
+        max_backoff_seconds: float = 30.0,
+    ) -> None:
+        self.db = db
+        self.github_token = github_token
+        self.transport = transport
+        self.max_backoff_seconds = max_backoff_seconds
+
+    async def _fetch_seed_readme(self, client: httpx.AsyncClient, repo_id: str) -> str:
+        for branch in ("HEAD", "main", "master"):
+            raw_url = f"https://raw.githubusercontent.com/{repo_id}/{branch}/README.md"
+            resp = await client.get(raw_url)
+            if resp.status_code == 200 and resp.text.strip():
+                return resp.text
+        return ""
+
+    def _enqueue_item(self, item: dict[str, object]) -> str | None:
+        repo_id = str(item["full_name"])
+        if self.db.get_part(repo_id) is not None:
+            return None
+        self.db.upsert_part(
+            PartRecord(
+                repo_id=repo_id,
+                url=str(item["html_url"]),
+                default_branch=str(item.get("default_branch", "main")),
+                source_track="evergreen",
+                priority="P2",
+                status="PENDING",
+                static_metrics=StaticMetrics(
+                    stars=int(item.get("stargazers_count", 0) or 0),
+                    forks=int(item.get("forks_count", 0) or 0),
+                    main_language=str(item.get("language") or "Unknown"),
+                ),
+            )
+        )
+        return repo_id
+
+    async def harvest_seed(
+        self,
+        repo_id: str,
+        *,
+        limit: int = 3,
+        reference_date: date | None = None,
+    ) -> list[str]:
+        """Harvest up to `limit` proven repositories from a single awesome-* seed repo."""
+        seed = self.db.get_awesome_seed(repo_id)
+        if seed is None:
+            self.db.add_awesome_seed(repo_id, source="manual")
+            seed = self.db.get_awesome_seed(repo_id)
+        if seed is None:
+            return []
+
+        niche_min = int(
+            self.db.get_config("gate.min_stars.niche", str(NICHE_MIN_STARS)) or NICHE_MIN_STARS
+        )
+        ref = reference_date or datetime.now(tz=UTC).date()
+        cutoff = (ref - timedelta(days=PROVEN_RECENCY_DAYS)).isoformat()
+
+        headers = {"User-Agent": "git-my-parts-seed-harvester"}
+        if self.github_token:
+            headers["Authorization"] = f"Bearer {self.github_token}"
+
+        queued: list[str] = []
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            headers=headers,
+            transport=self.transport,
+        ) as client:
+            readme_text = await self._fetch_seed_readme(client, str(seed["repo_id"]))
+            if not readme_text:
+                return []
+            current_repos = extract_awesome_github_repos(readme_text)
+            awesome_lower = {
+                r.lower()
+                for r in current_repos
+                if r.lower() != str(seed["repo_id"]).lower()
+            }
+            snapshot_repos = list(seed.get("snapshot_repos") or [])
+
+            # Stage 2: Weekly Snapshot Diff (only check newly added PR links)
+            if snapshot_repos:
+                delta_repos = compute_seed_delta_repos(
+                    current_repos,
+                    snapshot_repos,
+                    seed_repo_id=str(seed["repo_id"]),
+                )
+                for candidate in delta_repos:
+                    if len(queued) >= limit:
+                        break
+                    if self.db.get_part(candidate) is not None:
+                        continue
+                    meta_resp = await client.get(f"https://api.github.com/repos/{candidate}")
+                    if meta_resp.status_code != 200:
+                        continue
+                    meta = meta_resp.json()
+                    pushed = str(meta.get("pushed_at") or "")[:10]
+                    stars = int(meta.get("stargazers_count", 0) or 0)
+                    if bool(meta.get("archived", False)) or stars < niche_min or pushed < cutoff:
+                        continue
+                    added = self._enqueue_item(meta)
+                    if added:
+                        queued.append(added)
+
+            # Stage 1 (or fallback when delta yielded 0): 1-call Reverse Intersection
+            if not queued:
+                domain_q = str(seed.get("domain_query") or "mcp OR agent OR skill")
+                search_q = (
+                    f"({domain_q}) stars:>={niche_min} pushed:>={cutoff} archived:false"
+                )
+                items = await search_github_repositories(
+                    client,
+                    search_q,
+                    per_page=100,
+                    max_backoff_seconds=self.max_backoff_seconds,
+                )
+                for item in items:
+                    if len(queued) >= limit:
+                        break
+                    full_name = str(item.get("full_name") or "")
+                    if full_name.lower() not in awesome_lower:
+                        continue
+                    added = self._enqueue_item(item)
+                    if added:
+                        queued.append(added)
+
+            self.db.record_seed_harvest(str(seed["repo_id"]), current_repos, len(queued))
+        return queued
+
+    async def harvest_active_seeds(
+        self,
+        *,
+        per_seed_limit: int = 3,
+        total_limit: int = 10,
+    ) -> dict[str, list[str]]:
+        """Harvest from all active awesome-* seeds up to per_seed_limit and total_limit."""
+        results: dict[str, list[str]] = {}
+        total_queued = 0
+        for seed in self.db.list_all_awesome_seeds():
+            if not seed.get("is_active") or total_queued >= total_limit:
+                continue
+            rem = min(per_seed_limit, total_limit - total_queued)
+            repo_id = str(seed["repo_id"])
+            harvested = await self.harvest_seed(repo_id, limit=rem)
+            results[repo_id] = harvested
+            total_queued += len(harvested)
+        return results
+
+
 class EvergreenCollector:
     """Track 2 collector queuing established open-source masterpieces as P2 PENDING."""
 

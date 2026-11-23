@@ -215,6 +215,13 @@ class RepoPipeline:
         )
 
         if pre.dropped:
+            if pre.drop_reason == "awesome_link_list":
+                self.db.add_awesome_seed(
+                    repo_id,
+                    domain_label="자동 편입 씨앗",
+                    is_active=True,
+                    source=source_track,
+                )
             skipped = PartRecord(
                 repo_id=repo_id,
                 url=url,

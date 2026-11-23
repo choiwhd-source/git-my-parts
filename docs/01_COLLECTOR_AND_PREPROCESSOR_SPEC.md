@@ -32,8 +32,42 @@
   - `(embedded OR stm32 OR firmware) (ai OR llm OR mcp) stars:>1000 pushed:>{TODAY - 180d}`
   - `(spec-driven OR prd OR cursorrules OR claude-code OR architecture-decision-record) stars:>1000 pushed:>{TODAY - 180d} archived:false`
   - `(unity-mcp OR godot-mcp OR unreal-mcp OR gamedev) in:name,description stars:>1000 pushed:>{TODAY - 180d} archived:false`
-- **보조 수집:** 유명 `awesome-mcp-servers`, `awesome-llm-agents`, `awesome-local-ai`, `awesome-cursorrules` 등의 README 링크 파싱 후 위 스타/커밋 기준 통과 시 적재.
+- **보조 수집:** 유명 `awesome-*` 큐레이션 레포지토리의 README 링크를 아래 **Track 2b (2단계 고속 수확)** 규격으로 파싱하여 스타/커밋 기준 통과 시 적재.
 - **우선순위:** `P2`
+
+#### Track 2b: Awesome 씨앗 리스트(Seed Lists) 동적 관리 및 2단계 고속 수확 사양
+`awesome-*` 레포지토리 자체는 코드나 프롬프트 부품이 아닌 **외부 링크 모음집(목차)**이므로 AI 채점(`Decision 1`)이나 MCP 검색 결과에서 제외하고, 내부의 검증된 프로젝트를 발굴하는 **수집원(Seed List)**으로 분기(Routing)한다.
+
+1. **초기 7대 기본 씨앗 리스트 및 유입 제어 (기본 `ON` 2개 / `OFF` 5개):**
+   초기 카탈로그 과부하를 막기 위해 7개 씨앗을 기본 시딩하되 핵심 2개만 기본 활성화(`is_active = 1`)하고, 나머지 5개는 웹 콘솔 `/settings`에서 필요 시 `ON`으로 전환하거나 개별 수확한다.
+
+   | 분야 | 저장소 (`repo_id`) | 기본 상태 | 연결 도메인 쿼리 키워드 |
+   | :--- | :--- | :---: | :--- |
+   | **MCP 서버** | `punkpeye/awesome-mcp-servers` | **ON** | `mcp`, `mcp-server` |
+   | **코딩 에이전트/스킬** | `hesreallyhim/awesome-claude-code` | **ON** | `claude-code`, `agent`, `skill` |
+   | **에이전트 스킬** | `ComposioHQ/awesome-claude-skills` | OFF | `claude`, `skill`, `mcp` |
+   | **서브에이전트/룰** | `VoltAgent/awesome-claude-code-subagents` | OFF | `claude-code`, `subagent`, `prompt` |
+   | **AI 코딩 룰셋** | `PatrickJS/awesome-cursorrules` | OFF | `cursorrules`, `rules`, `prompt` |
+   | **게임 개발 (Godot)** | `Calinou/awesome-godot` | OFF | `godot`, `gamedev` |
+   | **게임 개발 (Unity)** | `insthync/awesome-unity3d` | OFF | `unity`, `unity3d`, `gamedev` |
+
+2. **설계 배경 (실측 근거 — 단건 순차 조회 금지):**
+   - `punkpeye/awesome-mcp-servers` 단일 README에만 고유 GitHub 레포 링크가 **4,979개** 존재하며, 이 중 95% 이상은 스타 10~300개 미만의 소규모 실험 프로젝트다.
+   - 4,979개 링크를 위에서부터 하루 3~5개씩 단건 REST API(`GET /repos/{owner}/{repo}`)로 순차 조회하면 전체 스캔에 3년 이상이 걸리고 API 할당량이 저스타 레포 조회에 낭비된다.
+
+3. **2단계 고속 수확 알고리즘 (0토큰, API 1~2회 / 3초 완료):**
+   - **1단계 — 초기 명작 수확 (역방향 교집합, Reverse Intersection):**
+     1. 씨앗 레포의 `README.md` Raw 텍스트에서 `extract_awesome_github_repos()` 정규식으로 고유 `owner/repo` 집합($S_{\text{awesome}}$)을 0.1초 만에 추출한다.
+     2. GitHub Search API(`per_page=100`, `sort=stars`, `stars:>={min_stars}`, `pushed:>={TODAY - 180d}`, `archived:false`)로 해당 씨앗 도메인의 고스타 레포 목록($S_{\text{high\_star}}$)을 단 1~2회 호출로 가져온다.
+     3. Python 메모리에서 **교집합($S_{\text{awesome}} \cap S_{\text{high\_star}}$)**을 구하고, 이미 `parts_catalog`에 존재하는 레포는 0토큰으로 제외한 뒤 신규 검증 레포만 `PENDING (P2)` 큐에 적재한다(1회 수확 상한 `harvest_limit` 기본 10건).
+     4. 동시에 추출된 전체 링크 집합($S_{\text{awesome}}$)을 해당 씨앗의 베이스라인 스냅샷(`snapshot_repos_json`)으로 DB에 저장한다.
+   - **2단계 — 주기적 증분 수확 (스냅샷 차집합, Weekly Snapshot Diff):**
+     1. 이후 주간 수확 시에는 현재 README 링크 집합에서 직전 스냅샷을 뺀 **차집합($\Delta = S_{\text{current}} \setminus S_{\text{snapshot}}$)**만 계산한다(주간 신규 PR 등재분은 보통 5~15개 이내).
+     2. 신규 추가된 $\Delta$ 링크 중 `parts_catalog` 미등록 건에 대해서만 GitHub 메타데이터를 조회해 1차 게이트(`2,000★` / 특화 `1,000★`, `180일 이내 커밋`) 통과 시 `PENDING (P2)` 큐에 적재하고 스냅샷을 갱신한다.
+
+4. **웹 콘솔(`/settings`) 및 수동 URL 인입(Track 3) 연동:**
+   - `/settings`에서 씨앗 리스트 목록 조회, `ON/OFF` 토글, 신규 `awesome-*` URL 추가, 씨앗별 `[즉시 수확]` 버튼을 제공한다.
+   - Track 3 수동 URL 등록 시 3.1절 규칙에 의해 `awesome_link_list`로 판정된 레포는 부품 카탈로그에서 `SKIPPED`(`drop_reason = 'awesome_link_list'`)로 격리하되, 자동으로 씨앗 리스트에 등록하여 내부 검증 링크를 수확한다.
 
 ### Track 3: 수동 URL 인입구 및 자동 누락 진단기 (`Why Missed?`) (실시간)
 - **목적:** 개발이나 SNS 탐색 중 직접 발견한 레포지토리를 즉시 분석(스타 수 제한 없음)함과 동시에, **"왜 이 프로젝트가 기존 자동 수집/필터 파이프라인에서 누락되었는가?"**를 0토큰으로 역추적하여 시스템의 오답노트(`missed_viral_logs`)에 기록한다.

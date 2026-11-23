@@ -1,6 +1,71 @@
 {% extends "base.html" %}
 {% block title %}설정 및 오답노트 - git-my-parts{% endblock %}
 {% block content %}
+{% if harvest_notice %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>씨앗 수확 알림:</strong> {{ harvest_notice }}
+</div>
+{% endif %}
+
+<div class="panel">
+  <h3 style="margin-top:0;">Awesome 씨앗 리스트 (awesome_seeds — 역방향 교집합 &amp; 차집합 수확)</h3>
+  <p style="color:var(--muted);font-size:0.86rem;margin-top:0;">
+    awesome-* 모음집 자체는 부품 검색에서 제외하고, 내부 링크 중 고스타 검증 레포만 PENDING(P2) 큐로 고속 수확합니다.
+  </p>
+  <form method="post" action="/settings/seeds" class="inline" style="margin-bottom:12px;">
+    <input name="url_or_repo" placeholder="https://github.com/owner/awesome-repo 또는 owner/repo" style="min-width:280px;flex:1;" required />
+    <input name="domain_label" placeholder="분야 (예: 게임 개발)" style="width:150px;" />
+    <input name="domain_query" placeholder="도메인 키워드 (예: godot OR gamedev)" style="width:220px;" />
+    <button type="submit">씨앗 추가</button>
+  </form>
+  <table>
+    <thead>
+      <tr>
+        <th>Seed Repository</th>
+        <th>도메인 쿼리</th>
+        <th>스냅샷 링크 / 누적 수확</th>
+        <th>상태</th>
+        <th>ON/OFF</th>
+        <th>즉시 수확</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for seed in awesome_seeds %}
+      <tr>
+        <td>
+          <a href="{{ seed.url }}" target="_blank"><strong>{{ seed.repo_id }}</strong></a><br/>
+          <span style="color:var(--muted);font-size:0.8rem;">{{ seed.domain_label }} · {{ seed.added_source }}</span>
+        </td>
+        <td><code>{{ seed.domain_query }}</code></td>
+        <td>
+          {{ seed.snapshot_count }}개 링크 / <strong>{{ seed.harvested_count }}건</strong> 수확<br/>
+          <span style="color:var(--muted);font-size:0.78rem;">최근: {{ seed.last_harvested_at or "미수확" }}</span>
+        </td>
+        <td>
+          <span class="badge {{ 'ANALYZED' if seed.is_active else 'SKIPPED' }}">{{ "ON" if seed.is_active else "OFF" }}</span>
+        </td>
+        <td>
+          <form method="post" action="/settings/seeds/{{ seed.repo_id }}/toggle">
+            <input type="hidden" name="is_active" value="{{ '0' if seed.is_active else '1' }}" />
+            <button type="submit" class="secondary">{{ "비활성화" if seed.is_active else "활성화" }}</button>
+          </form>
+        </td>
+        <td>
+          <form class="harvest-form inline" method="post" action="/settings/seeds/{{ seed.repo_id }}/harvest" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='수확 중...';">
+            <select name="limit" style="padding:4px 6px;font-size:0.8rem;">
+              <option value="3" selected>3건</option>
+              <option value="5">5건</option>
+              <option value="10">10건</option>
+            </select>
+            <button type="submit" style="padding:5px 10px;font-size:0.82rem;">즉시 수확</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
 <div class="panel">
   <h3 style="margin-top:0;">시스템 설정 (system_config)</h3>
   <form method="post" action="/settings/config" class="inline" style="margin-bottom:12px;">
@@ -68,4 +133,16 @@
     </tbody>
   </table>
 </div>
+<script>
+window.addEventListener("pageshow", function () {
+  var forms = document.querySelectorAll(".harvest-form");
+  forms.forEach(function (f) {
+    var b = f.querySelector("button[type=submit]");
+    if (b) {
+      b.disabled = false;
+      b.textContent = "즉시 수확";
+    }
+  });
+});
+</script>
 {% endblock %}

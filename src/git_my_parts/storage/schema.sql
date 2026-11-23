@@ -142,3 +142,16 @@ CREATE TABLE IF NOT EXISTS part_reviews (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reviews_repo_id ON part_reviews(repo_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS awesome_seeds (
+    repo_id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    domain_label TEXT DEFAULT '커스텀 씨앗',
+    domain_query TEXT DEFAULT 'mcp OR agent OR skill',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    snapshot_repos_json TEXT DEFAULT '[]',
+    last_harvested_at TIMESTAMP DEFAULT NULL,
+    harvested_count INTEGER DEFAULT 0,
+    added_source TEXT DEFAULT 'seed',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
