@@ -558,6 +558,29 @@ def test_web_needs_review_reason_and_one_click_done(tmp_path: Path) -> None:
         assert part_final is not None
         assert part_final.needs_review is False
 
+        # Preserves arbitrary dashboard filters (e.g., status=SKIPPED&sort=stars) in next_url
+        db.upsert_part(
+            PartRecord(
+                repo_id="o/skip-review",
+                url="https://github.com/o/skip-review",
+                status="SKIPPED",
+                drop_reason="below_min_stars",
+                needs_review=True,
+                scores=RubricScores(confidence=0.45),
+            )
+        )
+        dash_skip = client.get("/?status=SKIPPED&sort=stars", headers=headers)
+        assert dash_skip.status_code == 200
+        assert 'name="next_url" value="/?status=SKIPPED&amp;sort=stars"' in dash_skip.text
+        skip_done = client.post(
+            "/parts/o/skip-review/review-done",
+            headers=headers,
+            data={"next_url": "/?status=SKIPPED&sort=stars"},
+            follow_redirects=False,
+        )
+        assert skip_done.status_code == 303
+        assert skip_done.headers["location"] == "/?status=SKIPPED&sort=stars"
+
 
 def test_web_pending_one_click_analyze_and_batch_heal(tmp_path: Path) -> None:
     db = CatalogDB(tmp_path / "pending_web.db")
