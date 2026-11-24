@@ -244,3 +244,51 @@ def test_preprocess_repository_rules_and_small_repo_auto_paths() -> None:
         ]
     )
     assert [e.path for e in compressed] == ["src/core.py"]
+
+
+def test_stage2_drop_preserves_basic_static_metrics() -> None:
+    dropped_short = preprocess_repository(
+        repo_id="ocornut/imgui",
+        readme_text="",
+        tree_entries=[TreeEntry(path="imgui.cpp", size=1000)],
+        source_track="trend",
+        stars=65000,
+        forks=11000,
+        main_language="C++",
+        pushed_days_ago=1,
+        created_days_ago=3650,
+    )
+    assert dropped_short.dropped is True
+    assert dropped_short.drop_reason == "readme_too_short(0 < 200)"
+    assert dropped_short.static_metrics.stars == 65000
+    assert dropped_short.static_metrics.forks == 11000
+    assert dropped_short.static_metrics.main_language == "C++"
+
+    dropped_stars = preprocess_repository(
+        repo_id="o/low",
+        readme_text="# Repo\n" + ("word " * 80),
+        tree_entries=[TreeEntry(path="main.py", size=300)],
+        source_track="trend",
+        min_stars=2000,
+        stars=450,
+        forks=20,
+        main_language="Python",
+    )
+    assert dropped_stars.dropped is True
+    assert dropped_stars.static_metrics.stars == 450
+    assert dropped_stars.static_metrics.forks == 20
+    assert dropped_stars.static_metrics.main_language == "Python"
+
+    dropped_awesome = preprocess_repository(
+        repo_id="o/awesome-x",
+        readme_text="\n".join(f"- [r{i}](https://github.com/a/b{i})" for i in range(10)),
+        tree_entries=[TreeEntry(path="README.md", size=500)],
+        source_track="trend",
+        stars=5000,
+        forks=300,
+        main_language="Markdown",
+    )
+    assert dropped_awesome.dropped is True
+    assert dropped_awesome.drop_reason == "pure_awesome_bookmark"
+    assert dropped_awesome.static_metrics.stars == 5000
+    assert dropped_awesome.static_metrics.forks == 300

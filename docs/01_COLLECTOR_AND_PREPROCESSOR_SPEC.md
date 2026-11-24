@@ -94,7 +94,7 @@
 1. `archived == True`인 경우 *(주의: `is_template == True`는 실무 PRD/SDD·MCP 스타터 킷 등 템플릿 레포에서 널리 쓰이므로 일괄 폐기하지 않는다)*
 2. `source_track != 'manual'`이고 `stars < min_stars` (`system_config`의 `gate.min_stars.default=2000`, 특화 분야 `gate.min_stars.niche=1000`)인 경우 0토큰 즉시 폐기(`below_min_stars`)
 3. DB에 이미 존재하며 `last_commit_sha`가 동일하고, 마지막 분석 후 30일이 지나지 않은 경우
-3. `README.md`가 없거나 정제 후 길이가 **200자 미만**인 경우
+3. `README.md`가 없거나 정제 후 길이가 **200자 미만**인 경우 *(GitHub 공식 `/repos/{repo_id}/readme` API를 우선 조회해 `docs/README.md`·대소문자 변형을 자동 해소하며, `STAGE_2_STATIC` 탈락 시에도 `stars`/`forks`/`main_language` 기본 메타데이터는 DB에 보존한다)*
 4. 코드 파일 및 프롬프트/기획 문서 파일이 전무한 빈 레포지토리
 5. **순수 외부 링크 모음(Awesome 리스트) 정밀 필터링 (오탐 방지 규칙 적용):**
    - 레포 이름이 `awesome-`으로 시작하거나 README 내 링크 밀도가 높더라도, **'외부 타 레포지토리/도메인 링크(`https://github.com/타인/타레포`)'**와 **'레포 내부 파일 상대 경로 링크(`./specs/a.md`, `blob/main/prompts/b.md`)'**를 엄격히 구분한다.

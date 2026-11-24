@@ -362,8 +362,38 @@ class CatalogDB:
         )
 
     def log_missed_viral(self, log: MissedViralLog) -> int:
-        """Insert a Why-Missed diagnostic entry and return its row id."""
+        """Upsert a Why-Missed diagnostic entry idempotently by repo_id."""
+        topics_json = json.dumps(log.repo_topics, ensure_ascii=False)
         with self.write_tx() as conn:
+            existing = conn.execute(
+                "SELECT id FROM missed_viral_logs WHERE repo_id = ? ORDER BY id DESC LIMIT 1",
+                (log.repo_id,),
+            ).fetchone()
+            if existing is not None:
+                row_id = int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE missed_viral_logs
+                    SET url = ?,
+                        miss_category = ?,
+                        diagnostic_detail = ?,
+                        repo_topics_json = ?,
+                        stars_at_discovery = ?,
+                        recovered_total_score = ?,
+                        reported_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        log.url,
+                        log.miss_category,
+                        log.diagnostic_detail,
+                        topics_json,
+                        log.stars_at_discovery,
+                        log.recovered_total_score,
+                        row_id,
+                    ),
+                )
+                return row_id
             cur = conn.execute(
                 """
                 INSERT INTO missed_viral_logs (
@@ -376,7 +406,7 @@ class CatalogDB:
                     log.url,
                     log.miss_category,
                     log.diagnostic_detail,
-                    json.dumps(log.repo_topics, ensure_ascii=False),
+                    topics_json,
                     log.stars_at_discovery,
                     log.recovered_total_score,
                 ),

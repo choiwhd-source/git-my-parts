@@ -1,5 +1,6 @@
 """Bilingual search summary generator with zero-token 429 fallback."""
 
+import asyncio
 import json
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -9,11 +10,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from git_my_parts.models import SourceTrack
 from git_my_parts.scorer.decision_scorer import (
     ALL_FREE_GENERATION_MODELS,
+    FLASH_LITE_MODEL_FALLBACK_CHAIN,
+    FLASH_MODEL_FALLBACK_CHAIN,
     QuotaExhaustedError,
     _is_quota_error,
 )
 
 MIN_TOTAL_SCORE_FOR_SUMMARY = 3.2
+SUMMARY_PER_MODEL_TIMEOUT_SECONDS = 20.0
+SUMMARY_MAX_OUTPUT_TOKENS = 1024
+SUMMARY_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
+    *FLASH_LITE_MODEL_FALLBACK_CHAIN,
+    *FLASH_MODEL_FALLBACK_CHAIN,
+)
 
 
 class PartSummary(BaseModel):
@@ -85,10 +94,12 @@ class GeminiSummaryBackend:
         model_name: str = "gemini-3.8-flash",
         *,
         fallback_models: Sequence[str] | None = ALL_FREE_GENERATION_MODELS,
+        per_model_timeout_seconds: float = SUMMARY_PER_MODEL_TIMEOUT_SECONDS,
     ) -> None:
         self.client = client
         self.model_name = model_name
         self.fallback_models = tuple(fallback_models or ())
+        self.per_model_timeout_seconds = max(0.01, per_model_timeout_seconds)
 
     async def summarize(
         self,
@@ -98,7 +109,7 @@ class GeminiSummaryBackend:
         component_type: str = "",
         core_paths: Sequence[str] = (),
     ) -> PartSummary:
-        """Call Gemini Flash -> Flash-Lite chain to produce structured JSON search summary."""
+        """Call Gemini Flash/Flash-Lite chain to produce structured JSON search summary."""
         paths_text = ", ".join(core_paths[:6]) if core_paths else "(none)"
         prompt = (
             "Summarize this GitHub repository for a developer parts catalog in JSON with keys:\n"
@@ -126,10 +137,16 @@ class GeminiSummaryBackend:
         last_exc: Exception | None = None
         for candidate in candidates:
             try:
-                response = await self.client.aio.models.generate_content(
-                    model=candidate,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
+                response = await asyncio.wait_for(
+                    self.client.aio.models.generate_content(
+                        model=candidate,
+                        contents=prompt,
+                        config={
+                            "response_mime_type": "application/json",
+                            "max_output_tokens": SUMMARY_MAX_OUTPUT_TOKENS,
+                        },
+                    ),
+                    timeout=self.per_model_timeout_seconds,
                 )
                 self.model_name = candidate
                 data = json.loads(getattr(response, "text", "{}"))
@@ -140,7 +157,7 @@ class GeminiSummaryBackend:
                     is_provisional=False,
                 )
             except Exception as exc:
-                if _is_quota_error(exc):
+                if isinstance(exc, TimeoutError) or _is_quota_error(exc):
                     last_exc = exc
                     continue
                 raise

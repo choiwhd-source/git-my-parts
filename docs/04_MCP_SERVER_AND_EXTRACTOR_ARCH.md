@@ -150,7 +150,7 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 
 ### 4.1 원격 MCP 서버 (`Streamable HTTP / SSE`)
 - 로컬 개발 머신의 IDE(`Cursor`, `Claude Code`, `Antigravity`)에서 Oracle VPS의 `gmp-mcp`에 원격 접속할 수 있도록 `Streamable HTTP` 트랜스포트를 지원한다.
-- **보안:** `GMP_MCP_BEARER_TOKEN` 환경변수를 통한 **Bearer 토큰 인증 필수**(또는 `127.0.0.1`/Tailscale VPN 인터페이스 바인딩 전용).
+- **보안:** `GMP_MCP_BEARER_TOKEN` 환경변수를 통한 **Bearer 토큰 인증 필수**(또는 `127.0.0.1`/Tailscale VPN 인터페이스 바인딩 전용). OAuth 미사용 서버이므로 `/.well-known/*` 탐색 경로는 리다이렉트 없이 즉시 `404`를 반환한다.
 
 ### 4.2 경량 Web 관리 콘솔 (`FastAPI + Jinja2/HTMX`, `src/git_my_parts/web/`)
 - **저자원 원칙:** 무거운 SPA 빌드/Node 서버 없이 `FastAPI + Jinja2 + HTMX` 서버 사이드 렌더링으로 추가 메모리 30~50MB 이내에서 동작한다.
@@ -158,11 +158,11 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 - **핵심 관리 기능:**
   1. **카탈로그 열람·필터:** `status`(`ANALYZED` / `PENDING` / `SKIPPED` / `FAILED`), `needs_review = 1`, `is_provisional = 1`, `component_type`, `taxonomy_l1/l2`, `min_stars`별 조회.
   2. **부품 수정·보완·정리:** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`, `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`, `SKIPPED ↔ ANALYZED` 상태 전환, 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
-  3. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석) 및 `missed_viral_logs` 누적 이력 확인.
+  3. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석, `missed_viral_logs`는 동일 `repo_id` 중복 없이 최신 상태로 멱등 갱신) 및 누적 이력 확인. URL 형식이 아닌 일반 키워드 입력 시 대시보드 검색(`/?q=...`)으로 자동 유도한다.
   4. **동적 설정·키워드 관리:** `system_config`(`gate.min_stars.*`, `threshold.is_valuable.*`, `dedup.cosine_threshold`) 및 `dynamic_keywords` 웹 편집.
 
 ### 4.3 Oracle VPS 무인 운영 (`deploy/`)
-- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20` → `gmp heal --pending-limit 20` 순차 실행 후 종료(유휴 시간 RAM 점유 0).
+- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20` → `gmp heal --pending-limit 40` 순차 실행 후 종료(유휴 시간 RAM 점유 0).
 - `gmp-mcp.service` (`MemoryMax=300M`) & `gmp-web.service` (`MemoryMax=250M`): SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
 
 ---

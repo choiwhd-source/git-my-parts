@@ -920,3 +920,26 @@ async def test_web_analyze_timeout_releases_slot_and_returns_504(tmp_path: Path)
         dash = await client.get("/", headers={"Authorization": "Bearer secret123"})
         assert "504" in dash.text
         assert "시간 초과 · 재시도" in dash.text
+
+        # /.well-known/* returns 404 directly without /login redirect even unauthenticated
+        wk1 = await client.get("/.well-known/oauth-protected-resource/mcp/", follow_redirects=False)
+        wk2 = await client.get("/.well-known/oauth-protected-resource", follow_redirects=False)
+        assert wk1.status_code == 404
+        assert wk2.status_code == 404
+
+        # GET /parts/{repo_id}/analyze redirects cleanly to detail page instead of 404
+        get_analyze = await client.get(
+            "/parts/o/slow/analyze", headers=html_headers, follow_redirects=False
+        )
+        assert get_analyze.status_code == 303
+        assert get_analyze.headers["location"] == "/parts/o/slow"
+
+        # POST /manual with plain keyword redirects to search instead of error
+        manual_kw = await client.post(
+            "/manual",
+            headers=html_headers,
+            data={"url": "context-mode", "analyze_now": "1"},
+            follow_redirects=False,
+        )
+        assert manual_kw.status_code == 303
+        assert manual_kw.headers["location"] == "/?q=context-mode"

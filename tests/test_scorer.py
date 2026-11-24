@@ -476,3 +476,67 @@ async def test_timeout_triggers_model_fallback_and_quota_detection() -> None:
     summary = await sum_backend.summarize("o/timeout", "<untrusted_readme>hi</untrusted_readme>")
     assert summary.one_line_pitch == "타임아웃 폴백 요약"
     assert tried == ["gemini-3.8-flash", "gemini-3.7-flash"]
+
+
+async def test_summary_per_model_timeout_falls_back_and_recovers_zero_token() -> None:
+    import asyncio as _asyncio
+
+    tried: list[str] = []
+
+    class _SlowThenOkModelsApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+            if model == "gemini-3.5-flash-lite":
+                await _asyncio.sleep(0.2)
+
+            class _Resp:
+                text = (
+                    '{"one_line_pitch": "빠른 폴백 요약", '
+                    '"problem_solved": "해결", '
+                    '"key_features": ["MCP"]}'
+                )
+
+            return _Resp()
+
+    class _AllSlowModelsApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+            await _asyncio.sleep(0.2)
+            return None
+
+    class _FakeClient1:
+        class aio:
+            models = _SlowThenOkModelsApi()
+
+    class _FakeClient2:
+        class aio:
+            models = _AllSlowModelsApi()
+
+    backend = GeminiSummaryBackend(
+        _FakeClient1(),
+        "gemini-3.5-flash-lite",
+        fallback_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+        per_model_timeout_seconds=0.03,
+    )
+    summary = await backend.summarize("o/slow-first", "<untrusted_readme>hi</untrusted_readme>")
+    assert summary.one_line_pitch == "빠른 폴백 요약"
+    assert tried == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+
+    tried.clear()
+    gen = SummaryGenerator(
+        backend=GeminiSummaryBackend(
+            _FakeClient2(),
+            "gemini-3.5-flash-lite",
+            fallback_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+            per_model_timeout_seconds=0.03,
+        )
+    )
+    fallback_sum = await gen.generate(
+        repo_id="o/all-slow",
+        sandboxed_readme="<untrusted_readme>hi</untrusted_readme>",
+        description="Fast fallback desc",
+        topics=["mcp"],
+        diet_readme_text="Fallback readme body",
+    )
+    assert fallback_sum.is_provisional is True
+    assert fallback_sum.one_line_pitch == "Fast fallback desc"

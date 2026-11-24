@@ -21,7 +21,6 @@ from git_my_parts.collector.preprocessor import (
 )
 from git_my_parts.models import PartRecord, Priority, SourceTrack
 from git_my_parts.scorer.decision_scorer import (
-    ALL_FREE_GENERATION_MODELS,
     FLASH_LITE_MODEL_FALLBACK_CHAIN,
     FLASH_MODEL_FALLBACK_CHAIN,
     FallbackJsonScorer,
@@ -29,6 +28,7 @@ from git_my_parts.scorer.decision_scorer import (
 )
 from git_my_parts.scorer.fallback_chain import FallbackChainRouter
 from git_my_parts.scorer.summarizer import (
+    SUMMARY_MODEL_FALLBACK_CHAIN,
     GeminiSummaryBackend,
     SummaryGenerator,
     should_summarize,
@@ -111,8 +111,8 @@ class RepoPipeline:
         self.summarizer = SummaryGenerator(
             backend=GeminiSummaryBackend(
                 self.genai_client,
-                "gemini-3.8-flash",
-                fallback_models=ALL_FREE_GENERATION_MODELS,
+                SUMMARY_MODEL_FALLBACK_CHAIN[0],
+                fallback_models=SUMMARY_MODEL_FALLBACK_CHAIN,
             )
         )
 
@@ -145,13 +145,20 @@ class RepoPipeline:
                     ]
 
             readme_text = ""
-            for readme_name in ("README.md", "readme.md", "README.rst"):
-                r_resp = await client.get(
-                    f"https://raw.githubusercontent.com/{repo_id}/{branch}/{readme_name}"
-                )
-                if r_resp.status_code == 200:
-                    readme_text = r_resp.text
-                    break
+            api_readme_resp = await client.get(
+                f"https://api.github.com/repos/{repo_id}/readme",
+                headers={"Accept": "application/vnd.github.raw+json"},
+            )
+            if api_readme_resp.status_code == 200 and api_readme_resp.text.strip():
+                readme_text = api_readme_resp.text
+            else:
+                for readme_name in ("README.md", "readme.md", "README.rst", "docs/README.md"):
+                    r_resp = await client.get(
+                        f"https://raw.githubusercontent.com/{repo_id}/{branch}/{readme_name}"
+                    )
+                    if r_resp.status_code == 200 and r_resp.text.strip():
+                        readme_text = r_resp.text
+                        break
 
             manifest_name: str | None = None
             manifest_content: str | None = None

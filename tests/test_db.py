@@ -174,6 +174,29 @@ def test_quota_missed_logs_config_and_keywords(tmp_path: Path) -> None:
     )
     assert log_id >= 1
 
+    # Idempotent upsert on repeated repo_id: updates existing row without duplicating
+    log_id_2 = db.log_missed_viral(
+        MissedViralLog(
+            repo_id="owner/missed-repo",
+            url="https://github.com/owner/missed-repo",
+            miss_category="RECENT_VIRAL_TIMING",
+            diagnostic_detail="Updated diagnosis",
+            repo_topics=["a2a", "agent", "mcp"],
+            stars_at_discovery=1200,
+            recovered_total_score=4.60,
+        )
+    )
+    assert log_id_2 == log_id
+    with db.connect() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM missed_viral_logs WHERE repo_id = ?",
+            ("owner/missed-repo",),
+        ).fetchone()[0]
+    assert cnt == 1
+    logs = db.list_missed_viral_logs(limit=10)
+    assert logs[0]["miss_category"] == "RECENT_VIRAL_TIMING"
+    assert logs[0]["stars_at_discovery"] == 1200
+
     db.add_keyword("a2a", track_target="track1", source="self_audit")
     db.add_keyword("evergreen-only", track_target="track2", source="manual")
     track1_kw = db.get_active_keywords("track1")

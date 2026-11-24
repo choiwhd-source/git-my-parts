@@ -242,6 +242,8 @@ def create_web_app(
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Response:
+        if request.url.path.startswith("/.well-known/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         if not expected_token or request.url.path in _PUBLIC_PATHS:
             return await call_next(request)
 
@@ -333,9 +335,12 @@ def create_web_app(
 
     @app.post("/manual")
     async def add_manual(url: str = Form(...), analyze_now: str = Form("")) -> Response:
+        raw = url.strip()
+        if raw and "://" not in raw and "/" not in raw:
+            return RedirectResponse(url=f"/?q={quote(raw)}", status_code=303)
         try:
             result = await service.add_manual_repo(
-                url=url.strip(), analyze_now=analyze_now == "1"
+                url=raw, analyze_now=analyze_now == "1"
             )
         except ValueError as exc:
             return RedirectResponse(url=f"/?error={quote(str(exc))}", status_code=303)
@@ -458,6 +463,10 @@ def create_web_app(
     async def toggle_keyword(keyword: str, is_active: str = Form(...)) -> Response:
         db.toggle_keyword(keyword, is_active=is_active == "1")
         return RedirectResponse(url="/settings", status_code=303)
+
+    @app.get("/parts/{repo_id:path}/analyze")
+    async def part_analyze_get(repo_id: str) -> Response:
+        return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
     @app.get("/parts/{repo_id:path}", response_class=HTMLResponse)
     async def part_detail(request: Request, repo_id: str, notice: str = "") -> Response:

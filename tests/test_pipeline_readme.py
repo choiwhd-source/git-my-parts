@@ -1,0 +1,68 @@
+"""Tests for RepoPipeline GitHub README API-first fetching with Raw fallback."""
+
+from pathlib import Path
+
+import httpx
+import pytest
+
+from git_my_parts.pipeline import RepoPipeline
+from git_my_parts.storage.db import CatalogDB
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_bundle_prefers_readme_api_and_falls_back_to_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = CatalogDB(tmp_path / "pipe.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    requested_urls: list[str] = []
+
+    def handler_api_ok(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        url = str(request.url)
+        if url.endswith("/repos/ocornut/imgui"):
+            return httpx.Response(200, json={"default_branch": "master", "stargazers_count": 60000})
+        if "/git/trees/" in url:
+            return httpx.Response(200, json={"sha": "abc123", "tree": []})
+        if url.endswith("/repos/ocornut/imgui/readme"):
+            assert request.headers.get("accept") == "application/vnd.github.raw+json"
+            return httpx.Response(200, text="# Dear ImGui\nFound via /readme API in docs/README.md")
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def mock_client_factory(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler_api_ok)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
+    bundle = await pipeline._fetch_github_bundle("ocornut/imgui")
+    assert "Found via /readme API" in bundle["readme_text"]
+    assert not any("raw.githubusercontent.com" in u for u in requested_urls)
+
+    # Case 2: /readme API returns 404 -> falls back to raw docs/README.md
+    requested_urls.clear()
+
+    def handler_raw_fallback(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        url = str(request.url)
+        if url.endswith("/repos/o/docs-readme"):
+            return httpx.Response(200, json={"default_branch": "main"})
+        if "/git/trees/" in url:
+            return httpx.Response(200, json={"sha": "def456", "tree": []})
+        if url.endswith("/repos/o/docs-readme/readme"):
+            return httpx.Response(404)
+        if url.endswith("/main/docs/README.md"):
+            return httpx.Response(200, text="# Fallback Docs README")
+        return httpx.Response(404)
+
+    def mock_client_factory_2(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler_raw_fallback)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory_2)
+    bundle2 = await pipeline._fetch_github_bundle("o/docs-readme")
+    assert bundle2["readme_text"] == "# Fallback Docs README"
+    assert any(u.endswith("/main/docs/README.md") for u in requested_urls)

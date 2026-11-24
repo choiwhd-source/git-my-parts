@@ -562,13 +562,28 @@ def preprocess_repository(
 ) -> PreprocessResult:
     """Run the complete zero-token Stage 2a preprocessing pipeline."""
     _ = is_template  # Explicitly preserved: template repos are valid parts.
+    base_static_metrics = StaticMetrics(
+        stars=stars,
+        forks=forks,
+        main_language=main_language,
+        pushed_days_ago=pushed_days_ago,
+        created_days_ago=created_days_ago,
+        open_issues_count=open_issues_count,
+        has_releases=has_releases,
+    )
     if archived:
-        return PreprocessResult(repo_id=repo_id, dropped=True, drop_reason="archived")
+        return PreprocessResult(
+            repo_id=repo_id,
+            dropped=True,
+            drop_reason="archived",
+            static_metrics=base_static_metrics,
+        )
     if min_stars > 0 and source_track != "manual" and stars < min_stars:
         return PreprocessResult(
             repo_id=repo_id,
             dropped=True,
             drop_reason=f"below_min_stars({stars} < {min_stars})",
+            static_metrics=base_static_metrics,
         )
 
     raw_paths = [e.path for e in tree_entries]
@@ -580,6 +595,7 @@ def preprocess_repository(
             drop_reason="pure_awesome_bookmark",
             is_pure_awesome=True,
             external_repo_urls=awesome.external_repo_urls,
+            static_metrics=base_static_metrics,
         )
 
     cleaned_readme = diet_readme(readme_text)
@@ -589,6 +605,7 @@ def preprocess_repository(
             dropped=True,
             drop_reason=f"readme_too_short({len(cleaned_readme)} < {MIN_DIET_README_CHARS})",
             diet_readme_text=cleaned_readme,
+            static_metrics=base_static_metrics,
         )
 
     compressed = compress_file_tree(tree_entries)
@@ -598,6 +615,7 @@ def preprocess_repository(
             dropped=True,
             drop_reason="no_candidate_files",
             diet_readme_text=cleaned_readme,
+            static_metrics=base_static_metrics,
         )
 
     dep = extract_dependency_weight(manifest_name, manifest_content)
