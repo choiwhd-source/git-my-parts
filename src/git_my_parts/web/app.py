@@ -37,6 +37,7 @@ from git_my_parts.storage.db import CatalogDB
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
 DEFAULT_MAX_CONCURRENT_ANALYSES = 3
+DEFAULT_ANALYZE_TIMEOUT_SECONDS = 90.0
 
 
 def _split_lines(raw: str) -> list[str]:
@@ -189,6 +190,7 @@ def create_web_app(
     service: PartsMcpService | None = None,
     bearer_token: str | None = None,
     max_concurrent_analyses: int = DEFAULT_MAX_CONCURRENT_ANALYSES,
+    analyze_timeout_seconds: float = DEFAULT_ANALYZE_TIMEOUT_SECONDS,
 ) -> FastAPI:
     """Build the unified FastAPI + FastMCP ASGI application."""
     settings = get_settings()
@@ -236,6 +238,7 @@ def create_web_app(
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     analyze_semaphore = asyncio.Semaphore(max(1, max_concurrent_analyses))
     in_flight_repos: set[str] = set()
+    effective_timeout = max(0.01, analyze_timeout_seconds)
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Response:
@@ -543,9 +546,19 @@ def create_web_app(
         in_flight_repos.add(repo_id)
         try:
             async with analyze_semaphore:
-                part = await service.manual_analyzer.analyze(
-                    repo_id, f"https://github.com/{repo_id}"
+                part = await asyncio.wait_for(
+                    service.manual_analyzer.analyze(
+                        repo_id, f"https://github.com/{repo_id}"
+                    ),
+                    timeout=effective_timeout,
                 )
+        except TimeoutError:
+            if wants_json:
+                return JSONResponse(
+                    {"repo_id": repo_id, "status": "TIMEOUT", "detail": "Analysis timed out"},
+                    status_code=504,
+                )
+            raise HTTPException(status_code=504, detail="Analysis timed out") from None
         finally:
             in_flight_repos.discard(repo_id)
 

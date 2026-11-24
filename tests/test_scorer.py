@@ -423,3 +423,56 @@ async def test_multi_model_flash_cascade_on_503_and_429_and_embedder_default() -
     dec = await json_scorer.score(PreprocessResult(repo_id="o/cascade"), {})
     assert dec.component_type == "MCP_Server"
     assert json_scorer.model_name == "gemini-3.1-flash-lite"
+
+
+async def test_timeout_triggers_model_fallback_and_quota_detection() -> None:
+    from git_my_parts.scorer.decision_scorer import _is_quota_error
+
+    assert _is_quota_error(TimeoutError("request timed out")) is True
+    assert _is_quota_error(RuntimeError("504 DEADLINE_EXCEEDED")) is True
+
+    tried: list[str] = []
+
+    class _TimeoutModelsApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+            if model == "gemini-3.8-flash":
+                raise TimeoutError("timed out")
+
+            class _Resp:
+                text = (
+                    '{"one_line_pitch": "타임아웃 폴백 요약", '
+                    '"problem_solved": "해결", '
+                    '"key_features": ["MCP"], '
+                    '"is_valuable_prob": 0.85, "is_standalone_component": true, '
+                    '"has_mcp_support": false, "has_reusable_prompts": false, '
+                    '"component_type": "Code_Tool", '
+                    '"taxonomy_l2": "ai_coding_dev.codebase_analysis", '
+                    '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+                    '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.8}}'
+                )
+
+            return _Resp()
+
+    class _FakeClient:
+        class aio:
+            models = _TimeoutModelsApi()
+
+    scorer = FallbackJsonScorer(
+        _FakeClient(),
+        "gemini-3.8-flash",
+        fallback_models=("gemini-3.8-flash", "gemini-3.7-flash"),
+    )
+    dec = await scorer.score(PreprocessResult(repo_id="o/timeout"), {})
+    assert dec.component_type == "Code_Tool"
+    assert tried == ["gemini-3.8-flash", "gemini-3.7-flash"]
+
+    tried.clear()
+    sum_backend = GeminiSummaryBackend(
+        _FakeClient(),
+        "gemini-3.8-flash",
+        fallback_models=("gemini-3.8-flash", "gemini-3.7-flash"),
+    )
+    summary = await sum_backend.summarize("o/timeout", "<untrusted_readme>hi</untrusted_readme>")
+    assert summary.one_line_pitch == "타임아웃 폴백 요약"
+    assert tried == ["gemini-3.8-flash", "gemini-3.7-flash"]

@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 from google import genai
+from google.genai import types
 
 from git_my_parts.collector.preprocessor import (
     DEFAULT_MIN_STARS,
@@ -32,6 +33,11 @@ from git_my_parts.scorer.summarizer import (
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.storage.dedup_grouper import assign_dedup_group
 from git_my_parts.storage.hybrid_search import vector_to_blob
+
+GEMINI_HTTP_TIMEOUT_MS = 30_000
+GEMINI_RETRY_ATTEMPTS = 2
+GEMINI_RETRY_INITIAL_DELAY_S = 1.0
+GEMINI_RETRY_MAX_DELAY_S = 4.0
 
 
 class GeminiEmbedder:
@@ -71,7 +77,17 @@ class RepoPipeline:
     ) -> None:
         self.db = db
         self.github_token = github_token
-        self.genai_client = genai.Client(api_key=gemini_api_key)
+        self.genai_client = genai.Client(
+            api_key=gemini_api_key,
+            http_options=types.HttpOptions(
+                timeout=GEMINI_HTTP_TIMEOUT_MS,
+                retry_options=types.HttpRetryOptions(
+                    attempts=GEMINI_RETRY_ATTEMPTS,
+                    initial_delay=GEMINI_RETRY_INITIAL_DELAY_S,
+                    max_delay=GEMINI_RETRY_MAX_DELAY_S,
+                ),
+            ),
+        )
         self.embedder = GeminiEmbedder(self.genai_client)
         self.router = FallbackChainRouter(
             db=db,

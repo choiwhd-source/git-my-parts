@@ -184,6 +184,11 @@ document.querySelectorAll("form.inline-analyze-form").forEach(function (form) {
         btn.textContent = "이미 분석 중...";
         return;
       }
+      if (resp.status === 504) {
+        btn.disabled = false;
+        btn.textContent = "시간 초과 · 재시도";
+        return;
+      }
       if (!resp.ok) {
         throw new Error("HTTP " + resp.status);
       }

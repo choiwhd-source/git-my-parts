@@ -827,3 +827,62 @@ async def test_web_analyze_in_flight_duplicate_and_custom_cap(tmp_path: Path) ->
         assert "inline-analyze-form" in dash.text
         assert 'data-cell="status"' in dash.text
         assert "pageshow" in dash.text
+
+
+@pytest.mark.asyncio
+async def test_web_analyze_timeout_releases_slot_and_returns_504(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "timeout.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/slow",
+            url="https://github.com/o/slow",
+            status="PENDING",
+        )
+    )
+
+    attempts = 0
+
+    class _SlowThenFastAnalyzer:
+        async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                await asyncio.sleep(0.2)
+            rec = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                status="ANALYZED",
+                scores=RubricScores(total_score=4.1),
+                one_line_pitch="Recovered after timeout",
+            )
+            db.upsert_part(rec)
+            return rec
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=_SlowThenFastAnalyzer(),
+    )
+    app = create_web_app(
+        db=db,
+        service=service,
+        bearer_token="secret123",
+        max_concurrent_analyses=1,
+        analyze_timeout_seconds=0.05,
+    )
+    headers = {"Authorization": "Bearer secret123", "Accept": "application/json"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        timeout_resp = await client.post("/parts/o/slow/analyze", headers=headers)
+        assert timeout_resp.status_code == 504
+        assert timeout_resp.json()["status"] == "TIMEOUT"
+
+        retry_resp = await client.post("/parts/o/slow/analyze", headers=headers)
+        assert retry_resp.status_code == 200
+        assert retry_resp.json()["status"] == "ANALYZED"
+
+        dash = await client.get("/", headers={"Authorization": "Bearer secret123"})
+        assert "504" in dash.text
+        assert "시간 초과 · 재시도" in dash.text

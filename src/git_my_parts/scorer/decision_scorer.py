@@ -175,10 +175,23 @@ def build_decision_questions(preprocessed: PreprocessResult) -> dict[str, dict[s
 
 
 def _is_quota_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
     msg = str(exc).lower()
     return any(
         tok in msg
-        for tok in ("429", "503", "resource_exhausted", "quota", "unavailable", "high demand")
+        for tok in (
+            "429",
+            "503",
+            "504",
+            "resource_exhausted",
+            "quota",
+            "unavailable",
+            "high demand",
+            "timeout",
+            "timed out",
+            "deadline_exceeded",
+        )
     )
 
 
