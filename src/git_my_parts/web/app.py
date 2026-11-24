@@ -558,7 +558,7 @@ def create_web_app(
                     {"repo_id": repo_id, "status": "TIMEOUT", "detail": "Analysis timed out"},
                     status_code=504,
                 )
-            raise HTTPException(status_code=504, detail="Analysis timed out") from None
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=timeout", status_code=303)
         finally:
             in_flight_repos.discard(repo_id)
 

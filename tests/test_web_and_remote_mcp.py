@@ -870,7 +870,7 @@ async def test_web_analyze_timeout_releases_slot_and_returns_504(tmp_path: Path)
         async def analyze(self, repo_id: str, url: str) -> PartRecord:
             nonlocal attempts
             attempts += 1
-            if attempts == 1:
+            if attempts <= 2:
                 await asyncio.sleep(0.2)
             rec = PartRecord(
                 repo_id=repo_id,
@@ -895,12 +895,23 @@ async def test_web_analyze_timeout_releases_slot_and_returns_504(tmp_path: Path)
         analyze_timeout_seconds=0.05,
     )
     headers = {"Authorization": "Bearer secret123", "Accept": "application/json"}
+    html_headers = {"Authorization": "Bearer secret123", "Accept": "text/html"}
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         timeout_resp = await client.post("/parts/o/slow/analyze", headers=headers)
         assert timeout_resp.status_code == 504
         assert timeout_resp.json()["status"] == "TIMEOUT"
+
+        form_timeout = await client.post(
+            "/parts/o/slow/analyze", headers=html_headers, follow_redirects=False
+        )
+        assert form_timeout.status_code == 303
+        assert form_timeout.headers["location"] == "/parts/o/slow?notice=timeout"
+
+        detail_timeout = await client.get("/parts/o/slow?notice=timeout", headers=html_headers)
+        assert detail_timeout.status_code == 200
+        assert "시간이 초과" in detail_timeout.text
 
         retry_resp = await client.post("/parts/o/slow/analyze", headers=headers)
         assert retry_resp.status_code == 200

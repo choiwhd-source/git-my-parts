@@ -29,6 +29,10 @@
 <div class="panel" style="border-color:var(--ok);color:var(--ok);">
   <strong>AI 전체 채점 및 요약·임베딩 생성이 완료되었습니다.</strong>
 </div>
+{% elif notice == "timeout" %}
+<div class="panel" style="border-color:var(--bad);color:var(--bad);">
+  <strong>AI 분석 시간이 초과되었습니다.</strong> 외부 AI API 응답 지연으로 중단되었으니 잠시 후 다시 시도해 주세요.
+</div>
 {% endif %}
 
 {% if part.status in ["PENDING", "FAILED"] %}
