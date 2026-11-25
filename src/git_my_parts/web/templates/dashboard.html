@@ -2,21 +2,12 @@
 {% block title %}카탈로그 - git-my-parts{% endblock %}
 {% block content %}
 <div class="cards">
-  <div class="card"><div>전체</div><div class="num">{{ stats.total }}</div></div>
-  <div class="card"><div>ANALYZED</div><div class="num" style="color:var(--ok);">{{ stats.analyzed }}</div></div>
-  <div class="card">
-    <div>PENDING</div>
-    <div class="num" style="color:var(--warn);">{{ stats.pending }}</div>
-    {% if stats.pending > 0 %}
-    <form class="inline" method="post" action="/pending/heal" style="margin-top:6px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='분석 중...';">
-      <input type="hidden" name="limit" value="3" />
-      <button type="submit" class="analyze-btn secondary" data-label="3건 분석 실행" style="padding:3px 8px;font-size:0.75rem;">3건 분석 실행</button>
-    </form>
-    {% endif %}
-  </div>
-  <div class="card"><div>SKIPPED</div><div class="num" style="color:var(--muted);">{{ stats.skipped }}</div></div>
-  <div class="card"><div>EXCLUDED</div><div class="num" style="color:#f472b6;">{{ stats.excluded }}</div></div>
-  <div class="card"><div>검토 필요</div><div class="num" style="color:var(--bad);">{{ stats.needs_review }}</div></div>
+  {% for c in stat_cards %}
+  <a href="{{ c.url }}" class="card stat-card{% if c.active %} active{% endif %}" data-card="{{ c.key }}">
+    <div class="label">{{ c.label }}</div>
+    <div class="num" style="color:{{ c.color }};">{{ c.count }}</div>
+  </a>
+  {% endfor %}
 </div>
 
 {% if error %}
@@ -28,7 +19,7 @@
 <div class="panel">
   <form id="manual-form" method="post" action="/manual" class="inline" autocomplete="off" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='분석 중... (10~20초 소요)';">
     <strong>수동 URL P0 등록:</strong>
-    <input name="url" autocomplete="off" placeholder="https://github.com/owner/repo" style="min-width:320px;flex:1;" required />
+    <input name="url" autocomplete="off" placeholder="https://github.com/owner/repo" style="min-width:0;flex:1;" required />
     <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> 즉시 분석</label>
     <button type="submit">등록 / 진단</button>
   </form>
@@ -76,17 +67,27 @@
     <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="최소 스타" style="width:110px;" />
     <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> 검토 필요만</label>
     <button type="submit">필터 적용</button>
+    {% if has_active_filters %}
+    <a href="{{ reset_url }}" class="badge" style="padding:7px 10px;font-size:0.82rem;">필터 초기화</a>
+    {% endif %}
   </form>
 </div>
 
-<div class="panel" style="overflow-x:auto;">
+<div class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:0.86rem;color:var(--muted);flex-wrap:wrap;gap:8px;">
     <div>
       총 {{ pagination.total_matched }}건 중 {{ pagination.start_idx }}–{{ pagination.end_idx }}건
       ({{ pagination.page }} / {{ pagination.total_pages }} 페이지)
     </div>
+    {% if stats.pending > 0 %}
+    <form class="compact-inline" method="post" action="/pending/heal" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='분석 중...';">
+      <input type="hidden" name="limit" value="3" />
+      <button type="submit" class="analyze-btn secondary" data-label="PENDING 3건 분석 실행" style="padding:4px 10px;font-size:0.78rem;">PENDING 3건 분석 실행</button>
+    </form>
+    {% endif %}
   </div>
-  <table>
+  <div class="table-wrap">
+  <table class="catalog-table">
     <thead>
       <tr>
         <th>
@@ -129,17 +130,17 @@
           <br/>
           <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>
         </td>
-        <td data-cell="status">
+        <td data-cell="status" data-label="상태">
           {% set st_disp = display_statuses.get(p.repo_id, p.status) %}
           <span class="badge {{ st_disp }}">{{ st_disp }}</span><br/>
           <span class="comp-type" style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
-          {% if p.needs_review %}<br/><span style="font-size:0.76rem;color:var(--warn);">검토 필요 (AI 확신도 {{ "%.0f"|format(p.scores.confidence * 100) }}% &lt; 60%)</span>{% endif %}
+          {% if p.needs_review %}<br/><span style="font-size:0.76rem;color:var(--review);">검토 필요 (AI 확신도 {{ "%.0f"|format(p.scores.confidence * 100) }}% &lt; 60%)</span>{% endif %}
           {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
         </td>
-        <td>{{ p.static_metrics.stars }}</td>
-        <td data-cell="score"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
-        <td title="{{ p.created_at or '' }}" style="white-space:nowrap;font-size:0.84rem;color:var(--muted);">{{ p.created_at[:10] if p.created_at else '-' }}</td>
-        <td data-cell="summary" style="max-width:420px;">
+        <td data-label="Stars">{{ p.static_metrics.stars }}</td>
+        <td data-cell="score" data-label="점수"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
+        <td data-label="추가일" title="{{ p.created_at or '' }}" style="white-space:nowrap;font-size:0.84rem;color:var(--muted);">{{ p.created_at[:10] if p.created_at else '-' }}</td>
+        <td data-cell="summary" data-label="요약" style="max-width:420px;">
           {% if p.status == "SKIPPED" and drop_explanations.get(p.repo_id) %}
             {% set d = drop_explanations[p.repo_id] %}
             <div><strong>{{ d.summary }}</strong></div>
@@ -148,7 +149,7 @@
             {{ p.one_line_pitch or p.drop_reason or "-" }}
           {% endif %}
         </td>
-        <td data-cell="actions">
+        <td data-cell="actions" data-label="관리">
           <a href="/parts/{{ p.repo_id }}">편집</a>
           {% if p.status in ["PENDING", "FAILED"] %}
           <form method="post" action="/parts/{{ p.repo_id }}/analyze" class="inline-analyze-form" style="margin-top:6px;">
@@ -168,6 +169,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% if pagination.total_pages > 1 %}
   <div style="display:flex;justify-content:center;align-items:center;gap:6px;margin-top:14px;flex-wrap:wrap;font-size:0.86rem;">
     {% if pagination.has_prev %}

@@ -397,12 +397,95 @@ def create_web_app(
             "page_numbers": _build_page_numbers(safe_page, total_pages),
             "page_url": page_url,
         }
+
+        base_view_params: dict[str, str | int] = {}
+        if sort and sort != "score":
+            base_view_params["sort"] = sort
+        if per_page_int != DEFAULT_PER_PAGE:
+            base_view_params["per_page"] = per_page_int
+
+        def card_url(target_status: str = "", target_needs_review: bool = False) -> str:
+            params = dict(base_view_params)
+            if target_status:
+                params["status"] = target_status
+            if target_needs_review:
+                params["needs_review"] = "1"
+            return f"/?{urlencode(params)}" if params else "/"
+
+        reset_url = card_url()
+        all_active = not status and needs_review != "1"
+        stat_cards = [
+            {
+                "key": "all",
+                "label": "전체",
+                "count": stats["total"],
+                "color": "var(--accent)",
+                "active": all_active,
+                "url": reset_url,
+            },
+            {
+                "key": "ANALYZED",
+                "label": "ANALYZED",
+                "count": stats["analyzed"],
+                "color": "var(--ok)",
+                "active": status == "ANALYZED" and needs_review != "1",
+                "url": reset_url
+                if (status == "ANALYZED" and needs_review != "1")
+                else card_url("ANALYZED"),
+            },
+            {
+                "key": "PENDING",
+                "label": "PENDING",
+                "count": stats["pending"],
+                "color": "var(--warn)",
+                "active": status == "PENDING" and needs_review != "1",
+                "url": reset_url
+                if (status == "PENDING" and needs_review != "1")
+                else card_url("PENDING"),
+            },
+            {
+                "key": "SKIPPED",
+                "label": "SKIPPED",
+                "count": stats["skipped"],
+                "color": "var(--muted)",
+                "active": status == "SKIPPED" and needs_review != "1",
+                "url": reset_url
+                if (status == "SKIPPED" and needs_review != "1")
+                else card_url("SKIPPED"),
+            },
+            {
+                "key": "EXCLUDED",
+                "label": "EXCLUDED",
+                "count": stats["excluded"],
+                "color": "#f472b6",
+                "active": status == "EXCLUDED" and needs_review != "1",
+                "url": reset_url
+                if (status == "EXCLUDED" and needs_review != "1")
+                else card_url("EXCLUDED"),
+            },
+            {
+                "key": "needs_review",
+                "label": "검토 필요",
+                "count": stats["needs_review"],
+                "color": "var(--review)",
+                "active": needs_review == "1" and not status,
+                "url": reset_url
+                if (needs_review == "1" and not status)
+                else card_url(target_needs_review=True),
+            },
+        ]
+        has_active_filters = bool(
+            q or status or component_type or source or min_stars > 0 or needs_review == "1"
+        )
         return templates.TemplateResponse(
             request,
             "dashboard.html",
             {
                 "parts": parts,
                 "stats": stats,
+                "stat_cards": stat_cards,
+                "has_active_filters": has_active_filters,
+                "reset_url": reset_url,
                 "drop_explanations": drop_explanations,
                 "display_statuses": display_statuses,
                 "q": q,

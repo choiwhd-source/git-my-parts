@@ -9,7 +9,7 @@
 </div>
 
 <div class="panel">
-  <div style="display:flex;justify-content:space-between;align-items:center;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
     <h3 style="margin:0;">시스템 보강 제안 ({{ "AI + 팩트" if report.used_ai else "0토큰 규칙" }})</h3>
     <form method="post" action="/audit/ai">
       <button type="submit">Gemini Flash 보강 리포트 생성</button>
@@ -24,6 +24,7 @@
 
 <div class="panel">
   <h3 style="margin-top:0;">신규 키워드 사각지대 Top 5</h3>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>Keyword</th><th>누락 빈도</th><th>원클릭 추가</th></tr></thead>
     <tbody>
@@ -44,10 +45,12 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="panel">
   <h3 style="margin-top:0;">실사용 ROI 루브릭 프로필 (실사용/채택 vs 전체 평균)</h3>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>지표</th><th>전체 평균</th><th>실사용/채택 평균</th></tr></thead>
     <tbody>
@@ -60,10 +63,12 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="panel">
   <h3 style="margin-top:0;">21개 소분류(Taxonomy L2) 커버리지</h3>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>L1</th><th>L2 코드</th><th>라벨</th><th>분석 건수</th><th>고득점(≥4.0)</th></tr></thead>
     <tbody>
@@ -78,5 +83,6 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 {% endblock %}

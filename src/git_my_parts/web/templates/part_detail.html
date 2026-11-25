@@ -65,10 +65,10 @@
 {% endif %}
 
 {% if part.needs_review %}
-<div class="panel" style="border-color:var(--warn);">
+<div class="panel" style="border-color:var(--review);">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
-      <span class="badge PENDING">검토 필요</span>
+      <span class="badge" style="background:rgba(167,139,250,0.2);color:var(--review);">검토 필요</span>
       <strong style="margin-left:8px;">AI 확신도 {{ "%.0f"|format(part.scores.confidence * 100) }}% (&lt; 60%)</strong>
       <span style="color:var(--muted);font-size:0.85rem;margin-left:8px;">실무 가치 확률 {{ "%.0f"|format(part.is_valuable_prob * 100) }}%</span>
     </div>
@@ -105,8 +105,8 @@
 {% endif %}
 
 <div class="panel">
-  <div style="display:flex;justify-content:space-between;align-items:center;">
-    <h2 style="margin:0;">{{ part.repo_id }}</h2>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+    <h2 style="margin:0;word-break:break-word;">{{ part.repo_id }}</h2>
     <a href="{{ part.url }}" target="_blank">GitHub 열기 ↗</a>
   </div>
   <p style="color:var(--muted);font-size:0.9rem;">
@@ -120,7 +120,8 @@
     {% endif %}
   </p>
 
-  <table style="margin-bottom:14px;font-size:0.85rem;">
+  <div class="table-wrap" style="margin-bottom:14px;">
+  <table style="font-size:0.85rem;">
     <thead>
       <tr>
         <th>품질</th><th>성능·실효성</th><th>트렌드</th><th>호환성</th>
@@ -141,6 +142,7 @@
       </tr>
     </tbody>
   </table>
+  </div>
 
   <form method="post" action="/parts/{{ part.repo_id }}">
     <div class="field">
@@ -261,7 +263,8 @@
     <button type="submit">리뷰 기록 저장</button>
   </form>
 
-  <table style="margin-top:16px;">
+  <div class="table-wrap" style="margin-top:16px;">
+  <table>
     <thead><tr><th>일시</th><th>프로젝트</th><th>상태 / 별점</th><th>피드백 태그</th><th>메모</th></tr></thead>
     <tbody>
       {% for rev in reviews %}
@@ -277,6 +280,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 <script>
 window.addEventListener("pageshow", function () {

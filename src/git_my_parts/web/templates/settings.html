@@ -13,11 +13,12 @@
     awesome-* 모음집 자체는 부품 검색에서 제외하고, 내부 링크 중 고스타 검증 레포만 PENDING(P2) 큐로 고속 수확합니다.
   </p>
   <form method="post" action="/settings/seeds" class="inline" style="margin-bottom:12px;">
-    <input name="url_or_repo" placeholder="https://github.com/owner/awesome-repo 또는 owner/repo" style="min-width:280px;flex:1;" required />
-    <input name="domain_label" placeholder="분야 (예: 게임 개발)" style="width:150px;" />
-    <input name="domain_query" placeholder="도메인 키워드 (예: godot OR gamedev)" style="width:220px;" />
+    <input name="url_or_repo" placeholder="https://github.com/owner/awesome-repo 또는 owner/repo" style="min-width:0;flex:2;" required />
+    <input name="domain_label" placeholder="분야 (예: 게임 개발)" style="min-width:0;flex:1;" />
+    <input name="domain_query" placeholder="도메인 키워드 (예: godot OR gamedev)" style="min-width:0;flex:1;" />
     <button type="submit">씨앗 추가</button>
   </form>
+  <div class="table-wrap">
   <table>
     <thead>
       <tr>
@@ -51,7 +52,7 @@
           </form>
         </td>
         <td>
-          <form class="harvest-form inline" method="post" action="/settings/seeds/{{ seed.repo_id }}/harvest" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='수확 중...';">
+          <form class="harvest-form compact-inline" method="post" action="/settings/seeds/{{ seed.repo_id }}/harvest" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='수확 중...';">
             <select name="limit" style="padding:4px 6px;font-size:0.8rem;">
               <option value="3" selected>3건</option>
               <option value="5">5건</option>
@@ -64,6 +65,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="panel">
@@ -73,6 +75,7 @@
     <input name="config_value" placeholder="예: 2000" required />
     <button type="submit">설정 저장</button>
   </form>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>Key</th><th>Value</th></tr></thead>
     <tbody>
@@ -81,6 +84,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="panel">
@@ -94,6 +98,7 @@
     </select>
     <button type="submit">키워드 추가</button>
   </form>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>Keyword</th><th>Target</th><th>Source</th><th>Active</th><th>Toggle</th></tr></thead>
     <tbody>
@@ -113,10 +118,12 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="panel">
   <h3 style="margin-top:0;">누락 원인 오답노트 (missed_viral_logs)</h3>
+  <div class="table-wrap">
   <table>
     <thead><tr><th>Repo</th><th>Category</th><th>Stars</th><th>Detail</th></tr></thead>
     <tbody>
@@ -132,6 +139,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 <script>
 window.addEventListener("pageshow", function () {

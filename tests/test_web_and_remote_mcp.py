@@ -1094,3 +1094,68 @@ async def test_web_dashboard_pagination_added_sort_and_provisional_badge(tmp_pat
         d_official = await client.get("/parts/o/item-30", headers=headers)
         assert d_official.status_code == 200
         assert "정식 채점" in d_official.text
+
+
+@pytest.mark.asyncio
+async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "web_ux.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/review-target",
+            url="https://github.com/o/review-target",
+            status="ANALYZED",
+            needs_review=True,
+            scores=RubricScores(total_score=4.1, confidence=0.5),
+            one_line_pitch="Needs review item",
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/pending-target",
+            url="https://github.com/o/pending-target",
+            status="PENDING",
+        )
+    )
+
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Default dashboard renders clickable stat cards, --review token, and mobile rules
+        home = await client.get("/?sort=added", headers=headers)
+        assert home.status_code == 200
+        assert "--review: #a78bfa" in home.text
+        assert "var(--review)" in home.text
+        assert "@media (max-width: 768px)" in home.text
+        assert "catalog-table" in home.text
+        assert 'data-card="needs_review"' in home.text
+        assert 'href="/?sort=added&amp;needs_review=1"' in home.text
+        assert 'data-card="all"' in home.text
+        assert "stat-card active" in home.text
+
+        # 2. Clicking '검토 필요' filters list and toggles back to reset_url when clicked again
+        rev_page = await client.get("/?sort=added&needs_review=1", headers=headers)
+        assert rev_page.status_code == 200
+        assert "o/review-target" in rev_page.text
+        assert "o/pending-target" not in rev_page.text
+        assert "필터 초기화" in rev_page.text
+        expected_toggle = (
+            'href="/?sort=added" class="card stat-card active" data-card="needs_review"'
+        )
+        assert expected_toggle in rev_page.text
+
+        # 3. Detail, settings, and audit pages include .table-wrap for mobile overflow protection
+        detail = await client.get("/parts/o/review-target", headers=headers)
+        assert detail.status_code == 200
+        assert "table-wrap" in detail.text
+
+        settings_page = await client.get("/settings", headers=headers)
+        assert settings_page.status_code == 200
+        assert "table-wrap" in settings_page.text
+
+        audit_page = await client.get("/audit", headers=headers)
+        assert audit_page.status_code == 200
+        assert "table-wrap" in audit_page.text
