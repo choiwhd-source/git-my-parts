@@ -1,15 +1,18 @@
 """Self-Healing worker for P0->P1->P2 queue processing and provisional score upgrades."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict
 
+from git_my_parts.collector.trending import GitHubRateLimitError
 from git_my_parts.models import Priority, SourceTrack
 from git_my_parts.pipeline import RepoPipeline
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.storage.dedup_grouper import reevaluate_cluster_primary
 
 MAX_RETRY_COUNT = 3
+logger = logging.getLogger("uvicorn.error")
 
 
 class QueueRunStats(BaseModel):
@@ -73,6 +76,13 @@ class SelfHealingWorker:
                     priority=prio,
                 )
                 succeeded += 1
+            except GitHubRateLimitError as exc:
+                logger.warning(
+                    "Pending queue stopped early at repo=%s due to GitHub rate limit: %s",
+                    repo_id,
+                    exc,
+                )
+                break
             except Exception as exc:
                 next_retry_num = prev_retries + 1
                 if next_retry_num >= MAX_RETRY_COUNT:
@@ -133,12 +143,29 @@ class SelfHealingWorker:
         still_provisional = 0
         for row in rows:
             repo_id = str(row["repo_id"])
-            updated = await self.pipeline.analyze(
-                repo_id,
-                str(row["url"]),
-                source_track=row["source_track"],
-                priority=row["priority"],
-            )
+            try:
+                updated = await self.pipeline.analyze(
+                    repo_id,
+                    str(row["url"]),
+                    source_track=row["source_track"],
+                    priority=row["priority"],
+                )
+            except GitHubRateLimitError as exc:
+                logger.warning(
+                    "Provisional heal stopped early at repo=%s due to GitHub rate limit: %s",
+                    repo_id,
+                    exc,
+                )
+                break
+            except Exception as exc:
+                logger.warning(
+                    "Provisional heal failed for repo=%s (%s): %s",
+                    repo_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                still_provisional += 1
+                continue
             if not updated.is_provisional:
                 upgraded += 1
                 reevaluate_cluster_primary(self.db, repo_id)

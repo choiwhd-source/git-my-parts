@@ -331,3 +331,129 @@ async def test_awesome_seed_harvester_two_stage_intersection_and_snapshot_diff(
     assert seed_after is not None
     assert len(seed_after["snapshot_repos"]) == 3
     assert seed_after["harvested_count"] == 2
+
+
+async def test_github_rate_limit_graceful_degradation_and_healing_isolation(
+    tmp_path: Path,
+) -> None:
+    import time as _time
+
+    import pytest
+
+    from git_my_parts.collector.trending import (
+        GitHubRateLimitError,
+        search_github_repositories,
+    )
+
+    reset_far = str(int(_time.time()) + 3600)
+
+    def reset_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset_far},
+            json={"message": "API rate limit exceeded"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reset_handler)) as client:
+        with pytest.raises(GitHubRateLimitError):
+            await search_github_repositories(
+                client, "mcp stars:>=1000", max_backoff_seconds=5.0
+            )
+
+    # TrendCollector & EvergreenCollector preserve partial results on 403 rate limit
+    db = CatalogDB(tmp_path / "ratelimit.db")
+    db.initialize()
+    call_count = 0
+
+    def partial_rate_limit_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "full_name": "o/partial-ok",
+                            "html_url": "https://github.com/o/partial-ok",
+                            "default_branch": "main",
+                            "stargazers_count": 3000,
+                            "forks_count": 100,
+                            "language": "Python",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            403,
+            headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset_far},
+            json={"message": "API rate limit exceeded"},
+        )
+
+    trend = TrendCollector(
+        db=db,
+        transport=httpx.MockTransport(partial_rate_limit_handler),
+        max_backoff_seconds=0.01,
+    )
+    queued_t = await trend.collect(limit=20)
+    assert queued_t == ["o/partial-ok"]
+
+    call_count = 0
+    evergreen = EvergreenCollector(
+        db=db,
+        transport=httpx.MockTransport(partial_rate_limit_handler),
+        max_backoff_seconds=0.01,
+    )
+    queued_e = await evergreen.collect(limit=20)
+    assert queued_e == []  # o/partial-ok already in DB, second query rate-limited without crash
+
+    # SelfHealingWorker stops early on GitHubRateLimitError without incrementing retry_count
+    db.upsert_part(
+        PartRecord(repo_id="o/p1", url="https://github.com/o/p1", priority="P1", status="PENDING")
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/prov1",
+            url="https://github.com/o/prov1",
+            status="ANALYZED",
+            is_provisional=True,
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/prov2",
+            url="https://github.com/o/prov2",
+            status="ANALYZED",
+            is_provisional=True,
+        )
+    )
+
+    class _RateLimitPipeline:
+        async def analyze(self, repo_id: str, url: str, **kwargs: object) -> PartRecord:
+            if repo_id == "o/p1":
+                raise GitHubRateLimitError("rate limited", retry_after_seconds=600.0)
+            if repo_id == "o/prov1":
+                raise RuntimeError("single item transient error")
+            updated = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                status="ANALYZED",
+                is_provisional=False,
+                analyzed_by="gemini-decision-1",
+            )
+            db.upsert_part(updated)
+            return updated
+
+    worker = SelfHealingWorker(db=db, pipeline=_RateLimitPipeline())  # type: ignore[arg-type]
+    p_stats = await worker.process_pending_queue(limit=5)
+    assert p_stats.retried == 0
+    assert p_stats.failed_permanent == 0
+    p1_after = db.get_part("o/p1")
+    assert p1_after is not None
+    assert p1_after.status == "PENDING"
+    assert p1_after.retry_count == 0
+
+    h_stats = await worker.heal_provisional_parts(limit=5)
+    assert h_stats.checked == 2
+    assert h_stats.still_provisional == 1
+    assert h_stats.upgraded == 1

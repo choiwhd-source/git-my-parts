@@ -66,3 +66,31 @@ async def test_fetch_github_bundle_prefers_readme_api_and_falls_back_to_raw(
     bundle2 = await pipeline._fetch_github_bundle("o/docs-readme")
     assert bundle2["readme_text"] == "# Fallback Docs README"
     assert any(u.endswith("/main/docs/README.md") for u in requested_urls)
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_bundle_raises_rate_limit_error_on_403(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from git_my_parts.collector.trending import GitHubRateLimitError
+
+    db = CatalogDB(tmp_path / "pipe_rl.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    def handler_403(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            headers={"X-RateLimit-Remaining": "0"},
+            json={"message": "API rate limit exceeded"},
+        )
+
+    real_async_client = httpx.AsyncClient
+
+    def mock_client_factory(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler_403)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
+    with pytest.raises(GitHubRateLimitError):
+        await pipeline._fetch_github_bundle("NousResearch/hermes-agent")

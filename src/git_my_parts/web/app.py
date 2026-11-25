@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import logging
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -12,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import AwesomeSeedHarvester
+from git_my_parts.collector.trending import GitHubRateLimitError
 from git_my_parts.config import get_settings
 from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
 from git_my_parts.mcp_server.server import (
@@ -38,6 +40,7 @@ _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
 DEFAULT_MAX_CONCURRENT_ANALYSES = 3
 DEFAULT_ANALYZE_TIMEOUT_SECONDS = 90.0
+logger = logging.getLogger("uvicorn.error")
 
 
 def _split_lines(raw: str) -> list[str]:
@@ -541,7 +544,7 @@ def create_web_app(
                     {"repo_id": repo_id, "status": "IN_PROGRESS", "already_running": True},
                     status_code=409,
                 )
-            return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=in_progress", status_code=303)
 
         existing = db.get_part(repo_id)
         if existing is not None and existing.status == "ANALYZED":
@@ -568,6 +571,30 @@ def create_web_app(
                     status_code=504,
                 )
             return RedirectResponse(url=f"/parts/{repo_id}?notice=timeout", status_code=303)
+        except GitHubRateLimitError as exc:
+            logger.warning("Analyze rate-limited for repo=%s: %s", repo_id, exc)
+            if wants_json:
+                return JSONResponse(
+                    {
+                        "repo_id": repo_id,
+                        "status": "RATE_LIMITED",
+                        "detail": "GitHub API rate limit exceeded",
+                    },
+                    status_code=503,
+                )
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=rate_limited", status_code=303)
+        except Exception:
+            logger.exception("Analyze failed for repo=%s", repo_id)
+            if wants_json:
+                return JSONResponse(
+                    {
+                        "repo_id": repo_id,
+                        "status": "ERROR",
+                        "detail": "External analysis failed",
+                    },
+                    status_code=502,
+                )
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=error", status_code=303)
         finally:
             in_flight_repos.discard(repo_id)
 

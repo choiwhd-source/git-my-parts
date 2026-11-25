@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import time
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -14,15 +16,20 @@ from git_my_parts.scorer.decision_scorer import (
     FLASH_MODEL_FALLBACK_CHAIN,
     QuotaExhaustedError,
     _is_quota_error,
+    parse_json_object,
 )
 
 MIN_TOTAL_SCORE_FOR_SUMMARY = 3.2
 SUMMARY_PER_MODEL_TIMEOUT_SECONDS = 20.0
+SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0
+MIN_REMAINING_TIMEOUT_SECONDS = 1.0
 SUMMARY_MAX_OUTPUT_TOKENS = 1024
 SUMMARY_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
     *FLASH_LITE_MODEL_FALLBACK_CHAIN,
     *FLASH_MODEL_FALLBACK_CHAIN,
 )
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class PartSummary(BaseModel):
@@ -95,11 +102,13 @@ class GeminiSummaryBackend:
         *,
         fallback_models: Sequence[str] | None = ALL_FREE_GENERATION_MODELS,
         per_model_timeout_seconds: float = SUMMARY_PER_MODEL_TIMEOUT_SECONDS,
+        total_timeout_seconds: float = SUMMARY_TOTAL_TIMEOUT_SECONDS,
     ) -> None:
         self.client = client
         self.model_name = model_name
         self.fallback_models = tuple(fallback_models or ())
         self.per_model_timeout_seconds = max(0.01, per_model_timeout_seconds)
+        self.total_timeout_seconds = max(0.01, total_timeout_seconds)
 
     async def summarize(
         self,
@@ -135,7 +144,18 @@ class GeminiSummaryBackend:
             *(m for m in self.fallback_models if m != self.model_name),
         ]
         last_exc: Exception | None = None
-        for candidate in candidates:
+        deadline = time.monotonic() + self.total_timeout_seconds
+        for idx, candidate in enumerate(candidates):
+            remaining = deadline - time.monotonic()
+            min_budget = min(MIN_REMAINING_TIMEOUT_SECONDS, self.total_timeout_seconds)
+            if idx > 0 and remaining <= min_budget:
+                logger.warning(
+                    "Summary total timeout budget exhausted for repo=%s after %.1fs",
+                    repo_id,
+                    self.total_timeout_seconds,
+                )
+                break
+            call_timeout = min(self.per_model_timeout_seconds, max(0.01, remaining))
             try:
                 response = await asyncio.wait_for(
                     self.client.aio.models.generate_content(
@@ -146,18 +166,42 @@ class GeminiSummaryBackend:
                             "max_output_tokens": SUMMARY_MAX_OUTPUT_TOKENS,
                         },
                     ),
-                    timeout=self.per_model_timeout_seconds,
+                    timeout=call_timeout,
                 )
                 self.model_name = candidate
-                data = json.loads(getattr(response, "text", "{}"))
+                data = parse_json_object(getattr(response, "text", None))
+                raw_features = data.get("key_features", [])
+                features = (
+                    [str(k) for k in raw_features][:8]
+                    if isinstance(raw_features, list)
+                    else []
+                )
                 return PartSummary(
                     one_line_pitch=str(data.get("one_line_pitch", "")),
                     problem_solved=str(data.get("problem_solved", "")),
-                    key_features=[str(k) for k in data.get("key_features", [])][:8],
+                    key_features=features,
                     is_provisional=False,
                 )
             except Exception as exc:
-                if isinstance(exc, TimeoutError) or _is_quota_error(exc):
+                if (
+                    isinstance(
+                        exc,
+                        (
+                            TimeoutError,
+                            json.JSONDecodeError,
+                            ValueError,
+                            TypeError,
+                            AttributeError,
+                        ),
+                    )
+                    or _is_quota_error(exc)
+                ):
+                    logger.warning(
+                        "Summary model=%s failed for repo=%s (%s); trying next candidate",
+                        candidate,
+                        repo_id,
+                        type(exc).__name__,
+                    )
                     last_exc = exc
                     continue
                 raise

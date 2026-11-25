@@ -758,9 +758,10 @@ async def test_web_consecutive_analyze_concurrency_cap_and_guards(tmp_path: Path
         assert noop_resp.json()["one_line_pitch"] == "Existing analyzed pitch"
         assert len(calls) == calls_before
 
-        # 3. Exception releases semaphore and in_flight_repos so retry succeeds
-        with pytest.raises(RuntimeError, match="transient error"):
-            await client.post("/parts/o/p5/analyze", headers=headers)
+        # 3. Exception returns 502 ERROR, releases semaphore and in_flight_repos so retry succeeds
+        fail_resp = await client.post("/parts/o/p5/analyze", headers=headers)
+        assert fail_resp.status_code == 502
+        assert fail_resp.json()["status"] == "ERROR"
         retry_resp = await client.post("/parts/o/p5/analyze", headers=headers)
         assert retry_resp.status_code == 200
         assert retry_resp.json()["status"] == "ANALYZED"
@@ -943,3 +944,85 @@ async def test_web_analyze_timeout_releases_slot_and_returns_504(tmp_path: Path)
         )
         assert manual_kw.status_code == 303
         assert manual_kw.headers["location"] == "/?q=context-mode"
+
+
+@pytest.mark.asyncio
+async def test_web_analyze_in_progress_rate_limit_and_external_error_ux(tmp_path: Path) -> None:
+    from git_my_parts.collector.trending import GitHubRateLimitError
+
+    db = CatalogDB(tmp_path / "web_err.db")
+    db.initialize()
+    for rid in ("o/inflight", "o/ratelimited", "o/extfail"):
+        db.upsert_part(PartRecord(repo_id=rid, url=f"https://github.com/{rid}", status="PENDING"))
+
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    class _ErrorAnalyzer:
+        async def analyze(self, repo_id: str, url: str) -> PartRecord:
+            if repo_id == "o/inflight":
+                entered.set()
+                await gate.wait()
+                return PartRecord(repo_id=repo_id, url=url, status="ANALYZED")
+            if repo_id == "o/ratelimited":
+                raise GitHubRateLimitError("403 rate limit exceeded", retry_after_seconds=60.0)
+            raise RuntimeError("Unexpected external JSON error")
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=_ErrorAnalyzer(),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    json_headers = {"Authorization": "Bearer secret123", "Accept": "application/json"}
+    html_headers = {"Authorization": "Bearer secret123", "Accept": "text/html"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. HTML request while in-flight redirects to ?notice=in_progress
+        t1 = asyncio.create_task(
+            client.post("/parts/o/inflight/analyze", headers=html_headers, follow_redirects=False)
+        )
+        await entered.wait()
+        dup_html = await client.post(
+            "/parts/o/inflight/analyze", headers=html_headers, follow_redirects=False
+        )
+        assert dup_html.status_code == 303
+        assert dup_html.headers["location"] == "/parts/o/inflight?notice=in_progress"
+        detail_prog = await client.get(
+            "/parts/o/inflight?notice=in_progress", headers=html_headers
+        )
+        assert detail_prog.status_code == 200
+        assert "이미 AI 분석이 진행 중" in detail_prog.text
+        gate.set()
+        await t1
+
+        # 2. GitHubRateLimitError -> 503 JSON / ?notice=rate_limited HTML
+        rl_json = await client.post("/parts/o/ratelimited/analyze", headers=json_headers)
+        assert rl_json.status_code == 503
+        assert rl_json.json()["status"] == "RATE_LIMITED"
+
+        rl_html = await client.post(
+            "/parts/o/ratelimited/analyze", headers=html_headers, follow_redirects=False
+        )
+        assert rl_html.status_code == 303
+        assert rl_html.headers["location"] == "/parts/o/ratelimited?notice=rate_limited"
+        detail_rl = await client.get(
+            "/parts/o/ratelimited?notice=rate_limited", headers=html_headers
+        )
+        assert detail_rl.status_code == 200
+        assert "GitHub API 요청 한도" in detail_rl.text
+
+        # 3. Unexpected external error -> 502 JSON / ?notice=error HTML (no HTTP 500)
+        err_json = await client.post("/parts/o/extfail/analyze", headers=json_headers)
+        assert err_json.status_code == 502
+        assert err_json.json()["status"] == "ERROR"
+
+        err_html = await client.post(
+            "/parts/o/extfail/analyze", headers=html_headers, follow_redirects=False
+        )
+        assert err_html.status_code == 303
+        assert err_html.headers["location"] == "/parts/o/extfail?notice=error"
+        detail_err = await client.get("/parts/o/extfail?notice=error", headers=html_headers)
+        assert detail_err.status_code == 200
+        assert "외부 API 오류" in detail_err.text

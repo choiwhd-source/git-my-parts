@@ -1,6 +1,8 @@
 """Track 1: proven-popularity repository collector using dynamic keywords."""
 
 import asyncio
+import logging
+import time
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -15,6 +17,47 @@ MAX_OR_TERMS_PER_QUERY = 5
 MAX_GITHUB_QUERY_LEN = 256
 PROVEN_RECENCY_DAYS = 180
 DEFAULT_SEARCH_TIMEOUT = 15.0
+
+logger = logging.getLogger("uvicorn.error")
+
+
+class GitHubRateLimitError(RuntimeError):
+    """Raised when GitHub API returns 403/429 rate limit exceeded."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+def is_github_rate_limit_response(resp: httpx.Response) -> bool:
+    """Return True if an HTTP response indicates GitHub API rate-limit exhaustion."""
+    if resp.status_code == 429:
+        return True
+    if resp.status_code != 403:
+        return False
+    if resp.headers.get("X-RateLimit-Remaining") == "0":
+        return True
+    return "rate limit" in resp.text.lower()
+
+
+def compute_rate_limit_wait_seconds(
+    resp: httpx.Response, *, now_ts: float | None = None
+) -> float | None:
+    """Compute seconds to wait from Retry-After or X-RateLimit-Reset headers."""
+    retry_after = resp.headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            return max(0.0, float(retry_after))
+        except ValueError:
+            pass
+    reset_hdr = resp.headers.get("X-RateLimit-Reset")
+    if reset_hdr is not None:
+        try:
+            reset_ts = float(reset_hdr)
+            return max(0.0, reset_ts - (now_ts if now_ts is not None else time.time()))
+        except ValueError:
+            pass
+    return None
 
 
 def build_trend_queries(
@@ -70,10 +113,18 @@ async def search_github_repositories(
         resp = await client.get(url, params=params)
         if resp.status_code == 200:
             return list(resp.json().get("items", []))
-        if resp.status_code in {403, 429} and attempt < 2:
-            retry_after = float(resp.headers.get("Retry-After", "2"))
-            await asyncio.sleep(min(retry_after, max_backoff_seconds))
-            continue
+        if is_github_rate_limit_response(resp):
+            wait = compute_rate_limit_wait_seconds(resp)
+            if attempt < 2 and wait is not None and wait <= max_backoff_seconds:
+                await asyncio.sleep(max(0.0, wait))
+                continue
+            if attempt < 2 and wait is None:
+                await asyncio.sleep(min(2.0 * (attempt + 1), max_backoff_seconds))
+                continue
+            raise GitHubRateLimitError(
+                f"GitHub Search API rate limit exceeded (status={resp.status_code}, wait={wait}s)",
+                retry_after_seconds=wait,
+            )
         resp.raise_for_status()
     return []
 
@@ -124,12 +175,20 @@ class TrendCollector:
             for q in queries:
                 if len(queued) >= limit:
                     break
-                items = await search_github_repositories(
-                    client,
-                    q,
-                    per_page=min(20, limit - len(queued)),
-                    max_backoff_seconds=self.max_backoff_seconds,
-                )
+                try:
+                    items = await search_github_repositories(
+                        client,
+                        q,
+                        per_page=min(20, limit - len(queued)),
+                        max_backoff_seconds=self.max_backoff_seconds,
+                    )
+                except GitHubRateLimitError as exc:
+                    logger.warning(
+                        "TrendCollector stopped early due to GitHub rate limit (queued=%d): %s",
+                        len(queued),
+                        exc,
+                    )
+                    break
                 for item in items:
                     if len(queued) >= limit:
                         break

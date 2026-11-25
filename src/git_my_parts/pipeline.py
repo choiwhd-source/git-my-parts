@@ -19,6 +19,11 @@ from git_my_parts.collector.preprocessor import (
     TreeEntry,
     preprocess_repository,
 )
+from git_my_parts.collector.trending import (
+    GitHubRateLimitError,
+    compute_rate_limit_wait_seconds,
+    is_github_rate_limit_response,
+)
 from git_my_parts.models import PartRecord, Priority, SourceTrack
 from git_my_parts.scorer.decision_scorer import (
     FLASH_LITE_MODEL_FALLBACK_CHAIN,
@@ -123,6 +128,11 @@ class RepoPipeline:
 
         async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
             meta_resp = await client.get(f"https://api.github.com/repos/{repo_id}")
+            if is_github_rate_limit_response(meta_resp):
+                raise GitHubRateLimitError(
+                    f"GitHub API rate limit exceeded for {repo_id}",
+                    retry_after_seconds=compute_rate_limit_wait_seconds(meta_resp),
+                )
             meta_resp.raise_for_status()
             meta = meta_resp.json()
             branch = str(meta.get("default_branch", "main"))
@@ -130,6 +140,11 @@ class RepoPipeline:
             tree_resp = await client.get(
                 f"https://api.github.com/repos/{repo_id}/git/trees/{branch}?recursive=1"
             )
+            if is_github_rate_limit_response(tree_resp):
+                raise GitHubRateLimitError(
+                    f"GitHub Trees API rate limit exceeded for {repo_id}",
+                    retry_after_seconds=compute_rate_limit_wait_seconds(tree_resp),
+                )
             commit_sha = branch
             entries: list[TreeEntry] = []
             if tree_resp.status_code == 200:
@@ -149,6 +164,11 @@ class RepoPipeline:
                 f"https://api.github.com/repos/{repo_id}/readme",
                 headers={"Accept": "application/vnd.github.raw+json"},
             )
+            if is_github_rate_limit_response(api_readme_resp):
+                raise GitHubRateLimitError(
+                    f"GitHub README API rate limit exceeded for {repo_id}",
+                    retry_after_seconds=compute_rate_limit_wait_seconds(api_readme_resp),
+                )
             if api_readme_resp.status_code == 200 and api_readme_resp.text.strip():
                 readme_text = api_readme_resp.text
             else:

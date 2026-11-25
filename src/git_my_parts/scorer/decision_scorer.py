@@ -1,10 +1,11 @@
 """Stage 3a AI qualitative scorer (Gemini Decision 1 v1beta + Flash/Flash-Lite JSON fallback)."""
 
 import json
+import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from git_my_parts.collector.preprocessor import PreprocessResult
 from git_my_parts.models import TAXONOMY_L2_LABELS, TAXONOMY_L2_TO_L1, ComponentType
@@ -174,6 +175,31 @@ def build_decision_questions(preprocessed: PreprocessResult) -> dict[str, dict[s
     return questions
 
 
+logger = logging.getLogger("uvicorn.error")
+
+
+def parse_json_object(raw_text: str | None) -> dict[str, Any]:
+    """Parse an LLM response into a JSON dict, stripping fences and unwrapping 1-item lists."""
+    if raw_text is None:
+        raise ValueError("Empty JSON response")
+    cleaned = raw_text.strip()
+    if not cleaned:
+        raise ValueError("Empty JSON response")
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+    data = json.loads(cleaned)
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object, got {type(data).__name__}")
+    return data
+
+
 def _is_quota_error(exc: Exception) -> bool:
     if isinstance(exc, TimeoutError):
         return True
@@ -279,10 +305,27 @@ class FallbackJsonScorer:
                     config={"response_mime_type": "application/json"},
                 )
                 self.model_name = candidate
-                data = json.loads(getattr(response, "text", "{}"))
+                data = parse_json_object(getattr(response, "text", None))
                 return DecisionResult.model_validate(data)
             except Exception as exc:
-                if _is_quota_error(exc):
+                if (
+                    isinstance(
+                        exc,
+                        (
+                            json.JSONDecodeError,
+                            ValueError,
+                            TypeError,
+                            AttributeError,
+                            ValidationError,
+                        ),
+                    )
+                    or _is_quota_error(exc)
+                ):
+                    logger.warning(
+                        "FallbackJsonScorer model=%s failed (%s); trying next candidate",
+                        candidate,
+                        type(exc).__name__,
+                    )
                     last_exc = exc
                     continue
                 raise

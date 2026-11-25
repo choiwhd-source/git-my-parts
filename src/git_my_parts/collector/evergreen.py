@@ -1,16 +1,22 @@
 """Track 2: Evergreen proven-masterpiece collector and Awesome repo link extractor."""
 
+import logging
 import re
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
 
 from git_my_parts.collector.preprocessor import DEFAULT_MIN_STARS, NICHE_MIN_STARS
-from git_my_parts.collector.trending import PROVEN_RECENCY_DAYS, search_github_repositories
+from git_my_parts.collector.trending import (
+    PROVEN_RECENCY_DAYS,
+    GitHubRateLimitError,
+    search_github_repositories,
+)
 from git_my_parts.models import PartRecord, StaticMetrics
 from git_my_parts.storage.db import CatalogDB
 
 _GITHUB_REPO_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+logger = logging.getLogger("uvicorn.error")
 
 
 def build_evergreen_queries(
@@ -189,12 +195,20 @@ class AwesomeSeedHarvester:
                 search_q = (
                     f"({domain_q}) stars:>={niche_min} pushed:>={cutoff} archived:false"
                 )
-                items = await search_github_repositories(
-                    client,
-                    search_q,
-                    per_page=100,
-                    max_backoff_seconds=self.max_backoff_seconds,
-                )
+                try:
+                    items = await search_github_repositories(
+                        client,
+                        search_q,
+                        per_page=100,
+                        max_backoff_seconds=self.max_backoff_seconds,
+                    )
+                except GitHubRateLimitError as exc:
+                    logger.warning(
+                        "AwesomeSeedHarvester stopped early for seed=%s due to rate limit: %s",
+                        seed["repo_id"],
+                        exc,
+                    )
+                    return queued
                 for item in items:
                     if len(queued) >= limit:
                         break
@@ -272,12 +286,20 @@ class EvergreenCollector:
             for q in queries:
                 if len(queued) >= limit:
                     break
-                items = await search_github_repositories(
-                    client,
-                    q,
-                    per_page=min(20, limit - len(queued)),
-                    max_backoff_seconds=self.max_backoff_seconds,
-                )
+                try:
+                    items = await search_github_repositories(
+                        client,
+                        q,
+                        per_page=min(20, limit - len(queued)),
+                        max_backoff_seconds=self.max_backoff_seconds,
+                    )
+                except GitHubRateLimitError as exc:
+                    logger.warning(
+                        "EvergreenCollector stopped early due to GitHub rate limit (queued=%d): %s",
+                        len(queued),
+                        exc,
+                    )
+                    break
                 for item in items:
                     if len(queued) >= limit:
                         break

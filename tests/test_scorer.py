@@ -540,3 +540,110 @@ async def test_summary_per_model_timeout_falls_back_and_recovers_zero_token() ->
     )
     assert fallback_sum.is_provisional is True
     assert fallback_sum.one_line_pitch == "Fast fallback desc"
+
+
+async def test_summarizer_and_fallback_scorer_handle_malformed_json_and_budget() -> None:
+    import asyncio as _asyncio
+
+    tried: list[str] = []
+    responses = [
+        "",  # empty text (nextlevelbuilder/ui-ux-pro-max-skill case)
+        "[]",  # empty JSON list
+        (
+            '```json\n[{"one_line_pitch": "리스트 언래핑 요약", '
+            '"problem_solved": "해결", "key_features": ["MCP"]}]\n```'
+        ),
+    ]
+
+    class _MalformedThenOkApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+            payload = responses[len(tried) - 1]
+
+            class _Resp:
+                text = payload
+
+            return _Resp()
+
+    class _FakeClient:
+        class aio:
+            models = _MalformedThenOkApi()
+
+    backend = GeminiSummaryBackend(
+        _FakeClient(),
+        "gemini-3.5-flash-lite",
+        fallback_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"),
+    )
+    summary = await backend.summarize("o/malformed", "<untrusted_readme>hi</untrusted_readme>")
+    assert summary.one_line_pitch == "리스트 언래핑 요약"
+    assert summary.key_features == ["MCP"]
+    assert tried == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
+
+    # FallbackJsonScorer recovers from empty/list JSON on earlier models
+    scorer_tried: list[str] = []
+
+    class _ScorerMalformedApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            scorer_tried.append(model)
+            payload = (
+                "[]"
+                if len(scorer_tried) == 1
+                else (
+                    '{"is_valuable_prob": 0.9, "is_standalone_component": true, '
+                    '"component_type": "Code_Tool", '
+                    '"taxonomy_l2": "ai_coding_dev.codebase_analysis", '
+                    '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+                    '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.85}}'
+                )
+            )
+
+            class _Resp:
+                text = payload
+
+            return _Resp()
+
+    class _FakeScorerClient:
+        class aio:
+            models = _ScorerMalformedApi()
+
+    scorer = FallbackJsonScorer(
+        _FakeScorerClient(),
+        "gemini-3.8-flash",
+        fallback_models=("gemini-3.8-flash", "gemini-3.7-flash"),
+    )
+    dec = await scorer.score(PreprocessResult(repo_id="o/malformed-score"), {})
+    assert dec.is_valuable_prob == pytest.approx(0.9, abs=1e-4)
+    assert scorer_tried == ["gemini-3.8-flash", "gemini-3.7-flash"]
+
+    # Total timeout budget prevents cumulative multi-model hangs (85s -> bounded)
+    slow_tried: list[str] = []
+
+    class _SlowBudgetApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            slow_tried.append(model)
+            await _asyncio.sleep(0.08)
+            return None
+
+    class _FakeSlowClient:
+        class aio:
+            models = _SlowBudgetApi()
+
+    gen = SummaryGenerator(
+        backend=GeminiSummaryBackend(
+            _FakeSlowClient(),
+            "m1",
+            fallback_models=("m1", "m2", "m3", "m4"),
+            per_model_timeout_seconds=0.06,
+            total_timeout_seconds=0.07,
+        )
+    )
+    budget_sum = await gen.generate(
+        repo_id="o/budget",
+        sandboxed_readme="<untrusted_readme>hi</untrusted_readme>",
+        description="Budget desc",
+        topics=["agent"],
+        diet_readme_text="Fallback",
+    )
+    assert budget_sum.is_provisional is True
+    assert budget_sum.one_line_pitch == "Budget desc"
+    assert len(slow_tried) <= 2

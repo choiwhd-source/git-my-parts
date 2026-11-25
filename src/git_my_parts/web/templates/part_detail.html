@@ -33,6 +33,18 @@
 <div class="panel" style="border-color:var(--bad);color:var(--bad);">
   <strong>AI 분석 시간이 초과되었습니다.</strong> 외부 AI API 응답 지연으로 중단되었으니 잠시 후 다시 시도해 주세요.
 </div>
+{% elif notice == "in_progress" %}
+<div class="panel" style="border-color:var(--accent);color:var(--accent);">
+  <strong>이미 AI 분석이 진행 중입니다.</strong> 잠시 후 페이지를 새로고침하여 결과를 확인해 주세요.
+</div>
+{% elif notice == "rate_limited" %}
+<div class="panel" style="border-color:var(--warn);color:var(--warn);">
+  <strong>GitHub API 요청 한도에 도달했습니다.</strong> 잠시 후 다시 시도하거나 서버의 <code>GITHUB_TOKEN</code> 설정을 확인해 주세요.
+</div>
+{% elif notice == "error" %}
+<div class="panel" style="border-color:var(--bad);color:var(--bad);">
+  <strong>외부 API 오류로 AI 분석을 완료하지 못했습니다.</strong> 잠시 후 다시 시도해 주세요.
+</div>
 {% endif %}
 
 {% if part.status in ["PENDING", "FAILED"] %}
