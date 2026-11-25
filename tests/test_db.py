@@ -225,3 +225,88 @@ def test_sqlite_check_constraints_enforced(tmp_path: Path) -> None:
                 VALUES ('o/r', 'https://github.com/o/r', 'trend', 6)
                 """
             )
+
+
+def test_db_indexes_pagination_added_sort_and_single_pass_stats(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "paginated.db")
+    db.initialize()
+
+    # Empty DB stats must return all zeros without None
+    empty_stats = db.get_catalog_stats()
+    assert empty_stats == {
+        "total": 0,
+        "analyzed": 0,
+        "pending": 0,
+        "skipped": 0,
+        "excluded": 0,
+        "needs_review": 0,
+        "provisional": 0,
+    }
+
+    with db.connect() as conn:
+        indexes = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+    for expected_idx in (
+        "idx_parts_created_at",
+        "idx_parts_updated_at",
+        "idx_parts_stars",
+        "idx_parts_needs_review",
+        "idx_missed_repo_id",
+    ):
+        assert expected_idx in indexes
+
+    # Seed 5 parts with distinct created_at timestamps and a tie-breaker pair
+    rows = [
+        ("o/alpha", "ANALYZED", False, "", "2026-11-20 10:00:00"),
+        ("o/beta", "ANALYZED", True, "", "2026-11-22 10:00:00"),
+        ("o/gamma", "PENDING", False, "", "2026-11-22 10:00:00"),
+        ("o/delta", "SKIPPED", False, "is_valuable_prob(0.40) < 0.70", "2026-11-24 10:00:00"),
+        ("o/epsilon", "SKIPPED", False, "user_excluded", "2026-11-25 10:00:00"),
+    ]
+    for rid, st, prov, reason, _ts in rows:
+        db.upsert_part(
+            _make_part(
+                repo_id=rid,
+                status=st,  # type: ignore[arg-type]
+            ).model_copy(
+                update={
+                    "is_provisional": prov,
+                    "needs_review": (rid == "o/beta"),
+                    "drop_reason": reason,
+                }
+            )
+        )
+    with db.write_tx() as conn:
+        for rid, _st, _prov, _reason, ts in rows:
+            conn.execute(
+                "UPDATE parts_catalog SET created_at = ? WHERE repo_id = ?",
+                (ts, rid),
+            )
+
+    stats = db.get_catalog_stats()
+    assert stats == {
+        "total": 5,
+        "analyzed": 2,
+        "pending": 1,
+        "skipped": 1,
+        "excluded": 1,
+        "needs_review": 1,
+        "provisional": 1,
+    }
+
+    assert db.count_parts(include_excluded=False) == 4
+    assert db.count_parts(status="EXCLUDED") == 1
+    assert db.count_parts(status="ANALYZED") == 2
+
+    # Added-date DESC with deterministic LOWER(repo_id) ASC tie-breaker on 2026-11-22
+    page1 = db.list_parts(include_excluded=False, sort_by="added", limit=2, offset=0)
+    page2 = db.list_parts(include_excluded=False, sort_by="added", limit=2, offset=2)
+    assert [p.repo_id for p in page1] == ["o/delta", "o/beta"]
+    assert [p.repo_id for p in page2] == ["o/gamma", "o/alpha"]
+
+    asc_all = db.list_parts(include_excluded=False, sort_by="added_asc", limit=10, offset=0)
+    assert [p.repo_id for p in asc_all] == ["o/alpha", "o/beta", "o/gamma", "o/delta"]

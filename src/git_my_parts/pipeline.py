@@ -104,13 +104,13 @@ class RepoPipeline:
             tier1=GeminiDecisionScorer(self.genai_client, "gemini-decision-1"),
             tier2=FallbackJsonScorer(
                 self.genai_client,
-                "gemini-3.8-flash",
-                fallback_models=FLASH_MODEL_FALLBACK_CHAIN,
+                "gemini-3.5-flash-lite",
+                fallback_models=FLASH_LITE_MODEL_FALLBACK_CHAIN,
             ),
             tier3=FallbackJsonScorer(
                 self.genai_client,
-                "gemini-3.5-flash-lite",
-                fallback_models=FLASH_LITE_MODEL_FALLBACK_CHAIN,
+                "gemini-3.8-flash",
+                fallback_models=FLASH_MODEL_FALLBACK_CHAIN,
             ),
         )
         self.summarizer = SummaryGenerator(

@@ -3,9 +3,10 @@
 import asyncio
 import hmac
 import logging
+import math
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -40,7 +41,32 @@ _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
 DEFAULT_MAX_CONCURRENT_ANALYSES = 3
 DEFAULT_ANALYZE_TIMEOUT_SECONDS = 90.0
+ALLOWED_PER_PAGE = (25, 50, 100)
+DEFAULT_PER_PAGE = 25
 logger = logging.getLogger("uvicorn.error")
+
+
+def _parse_positive_int(raw: str, default: int) -> int:
+    try:
+        val = int(raw.strip())
+    except (ValueError, AttributeError):
+        return default
+    return val if val >= 1 else default
+
+
+def _build_page_numbers(current_page: int, total_pages: int) -> list[int | None]:
+    if total_pages <= 7:
+        return list(range(1, total_pages + 1))
+    pages: list[int | None] = [1]
+    left = max(2, current_page - 2)
+    right = min(total_pages - 1, current_page + 2)
+    if left > 2:
+        pages.append(None)
+    pages.extend(range(left, right + 1))
+    if right < total_pages - 1:
+        pages.append(None)
+    pages.append(total_pages)
+    return pages
 
 
 def _split_lines(raw: str) -> list[str]:
@@ -298,14 +324,35 @@ def create_web_app(
         needs_review: str = "",
         source: str = "",
         sort: str = "score",
+        page: str = "1",
+        per_page: str = str(DEFAULT_PER_PAGE),
         error: str = "",
     ) -> Response:
+        per_page_int = _parse_positive_int(per_page, DEFAULT_PER_PAGE)
+        if per_page_int not in ALLOWED_PER_PAGE:
+            per_page_int = DEFAULT_PER_PAGE
+
+        total_matched = db.count_parts(
+            status=status or None,
+            component_type=component_type or None,
+            needs_review=True if needs_review == "1" else None,
+            min_stars=min_stars,
+            query=q or None,
+            include_excluded=(status == "EXCLUDED"),
+            source_track=source or None,
+        )
+        total_pages = max(1, math.ceil(total_matched / per_page_int))
+        safe_page = max(1, min(_parse_positive_int(page, 1), total_pages))
+        offset = (safe_page - 1) * per_page_int
+
         parts = db.list_parts(
             status=status or None,
             component_type=component_type or None,
             needs_review=True if needs_review == "1" else None,
             min_stars=min_stars,
             query=q or None,
+            limit=per_page_int,
+            offset=offset,
             include_excluded=(status == "EXCLUDED"),
             source_track=source or None,
             sort_by=sort,
@@ -317,6 +364,39 @@ def create_web_app(
             if p.status == "SKIPPED" and (info := explain_drop_reason(p)) is not None
         }
         display_statuses = {p.repo_id: get_display_status(p) for p in parts}
+
+        def page_url(target_page: int) -> str:
+            params: dict[str, str | int] = {"page": target_page, "per_page": per_page_int}
+            if q:
+                params["q"] = q
+            if status:
+                params["status"] = status
+            if component_type:
+                params["component_type"] = component_type
+            if min_stars:
+                params["min_stars"] = min_stars
+            if needs_review == "1":
+                params["needs_review"] = "1"
+            if source:
+                params["source"] = source
+            if sort and sort != "score":
+                params["sort"] = sort
+            return f"/?{urlencode(params)}"
+
+        start_idx = offset + 1 if total_matched > 0 else 0
+        end_idx = min(offset + len(parts), total_matched)
+        pagination = {
+            "page": safe_page,
+            "per_page": per_page_int,
+            "total_matched": total_matched,
+            "total_pages": total_pages,
+            "start_idx": start_idx,
+            "end_idx": end_idx,
+            "has_prev": safe_page > 1,
+            "has_next": safe_page < total_pages,
+            "page_numbers": _build_page_numbers(safe_page, total_pages),
+            "page_url": page_url,
+        }
         return templates.TemplateResponse(
             request,
             "dashboard.html",
@@ -332,6 +412,9 @@ def create_web_app(
                 "needs_review": needs_review == "1",
                 "source": source,
                 "sort": sort,
+                "per_page": per_page_int,
+                "allowed_per_page": ALLOWED_PER_PAGE,
+                "pagination": pagination,
                 "error": error,
             },
         )

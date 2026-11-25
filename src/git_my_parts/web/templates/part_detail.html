@@ -113,6 +113,11 @@
     Stars: {{ part.static_metrics.stars }} | Lang: {{ part.static_metrics.main_language }} |
     Total Score: {{ "%.2f"|format(part.scores.total_score) }} | Use Count: {{ part.use_count }} |
     Analyzed By: {{ part.analyzed_by or "-" }}
+    {% if part.analyzed_by and part.is_provisional %}
+      <span style="color:var(--warn);font-size:0.82rem;">(임시 폴백 · 자동 재채점 예정)</span>
+    {% elif part.analyzed_by %}
+      <span style="color:var(--ok);font-size:0.82rem;">(정식 채점)</span>
+    {% endif %}
   </p>
 
   <table style="margin-bottom:14px;font-size:0.85rem;">

@@ -59,12 +59,19 @@
     <select id="sort-select" name="sort" onchange="this.form.submit()">
       <option value="score" {% if sort == "score" %}selected{% endif %}>종합 점수 높은순</option>
       <option value="score_asc" {% if sort == "score_asc" %}selected{% endif %}>종합 점수 낮은순</option>
-      <option value="recent" {% if sort == "recent" %}selected{% endif %}>최신 등록/갱신순</option>
+      <option value="added" {% if sort == "added" %}selected{% endif %}>추가일 최신순</option>
+      <option value="added_asc" {% if sort == "added_asc" %}selected{% endif %}>추가일 오래된순</option>
+      <option value="recent" {% if sort == "recent" %}selected{% endif %}>최신 갱신순</option>
       <option value="stars" {% if sort == "stars" %}selected{% endif %}>스타 많은순</option>
       <option value="stars_asc" {% if sort == "stars_asc" %}selected{% endif %}>스타 적은순</option>
       <option value="usage" {% if sort == "usage" %}selected{% endif %}>내 평점 · 활용도순</option>
       <option value="name" {% if sort == "name" %}selected{% endif %}>이름순 (A-Z)</option>
       <option value="name_desc" {% if sort == "name_desc" %}selected{% endif %}>이름 역순 (Z-A)</option>
+    </select>
+    <select name="per_page" onchange="this.form.submit()">
+      {% for size in allowed_per_page %}
+      <option value="{{ size }}" {% if per_page == size %}selected{% endif %}>{{ size }}개씩</option>
+      {% endfor %}
     </select>
     <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="최소 스타" style="width:110px;" />
     <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> 검토 필요만</label>
@@ -73,6 +80,12 @@
 </div>
 
 <div class="panel" style="overflow-x:auto;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:0.86rem;color:var(--muted);flex-wrap:wrap;gap:8px;">
+    <div>
+      총 {{ pagination.total_matched }}건 중 {{ pagination.start_idx }}–{{ pagination.end_idx }}건
+      ({{ pagination.page }} / {{ pagination.total_pages }} 페이지)
+    </div>
+  </div>
   <table>
     <thead>
       <tr>
@@ -90,6 +103,11 @@
         <th>
           <a href="#" onclick="return setSort('{{ 'score_asc' if sort == 'score' else 'score' }}');" style="color:inherit;">
             점수 {{ '▼' if sort == 'score' else ('▲' if sort == 'score_asc' else '↕') }}
+          </a>
+        </th>
+        <th>
+          <a href="#" onclick="return setSort('{{ 'added_asc' if sort == 'added' else 'added' }}');" style="color:inherit;">
+            추가일 {{ '▼' if sort == 'added' else ('▲' if sort == 'added_asc' else '↕') }}
           </a>
         </th>
         <th>요약</th>
@@ -120,6 +138,7 @@
         </td>
         <td>{{ p.static_metrics.stars }}</td>
         <td data-cell="score"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
+        <td title="{{ p.created_at or '' }}" style="white-space:nowrap;font-size:0.84rem;color:var(--muted);">{{ p.created_at[:10] if p.created_at else '-' }}</td>
         <td data-cell="summary" style="max-width:420px;">
           {% if p.status == "SKIPPED" and drop_explanations.get(p.repo_id) %}
             {% set d = drop_explanations[p.repo_id] %}
@@ -145,10 +164,37 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="6" style="color:var(--muted);text-align:center;">조건에 맞는 부품이 없습니다.</td></tr>
+      <tr><td colspan="7" style="color:var(--muted);text-align:center;">조건에 맞는 부품이 없습니다.</td></tr>
       {% endfor %}
     </tbody>
   </table>
+  {% if pagination.total_pages > 1 %}
+  <div style="display:flex;justify-content:center;align-items:center;gap:6px;margin-top:14px;flex-wrap:wrap;font-size:0.86rem;">
+    {% if pagination.has_prev %}
+      <a href="{{ pagination.page_url(1) }}" style="padding:4px 9px;border:1px solid var(--border);border-radius:6px;">처음</a>
+      <a href="{{ pagination.page_url(pagination.page - 1) }}" style="padding:4px 9px;border:1px solid var(--border);border-radius:6px;">이전</a>
+    {% else %}
+      <span style="padding:4px 9px;color:var(--muted);border:1px solid var(--border);border-radius:6px;opacity:0.5;">처음</span>
+      <span style="padding:4px 9px;color:var(--muted);border:1px solid var(--border);border-radius:6px;opacity:0.5;">이전</span>
+    {% endif %}
+    {% for num in pagination.page_numbers %}
+      {% if num is none %}
+        <span style="padding:4px 6px;color:var(--muted);">…</span>
+      {% elif num == pagination.page %}
+        <strong style="padding:4px 10px;background:var(--accent);color:#0b1120;border-radius:6px;">{{ num }}</strong>
+      {% else %}
+        <a href="{{ pagination.page_url(num) }}" style="padding:4px 10px;border:1px solid var(--border);border-radius:6px;">{{ num }}</a>
+      {% endif %}
+    {% endfor %}
+    {% if pagination.has_next %}
+      <a href="{{ pagination.page_url(pagination.page + 1) }}" style="padding:4px 9px;border:1px solid var(--border);border-radius:6px;">다음</a>
+      <a href="{{ pagination.page_url(pagination.total_pages) }}" style="padding:4px 9px;border:1px solid var(--border);border-radius:6px;">마지막</a>
+    {% else %}
+      <span style="padding:4px 9px;color:var(--muted);border:1px solid var(--border);border-radius:6px;opacity:0.5;">다음</span>
+      <span style="padding:4px 9px;color:var(--muted);border:1px solid var(--border);border-radius:6px;opacity:0.5;">마지막</span>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 <script>
 function setSort(val) {

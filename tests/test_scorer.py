@@ -647,3 +647,15 @@ async def test_summarizer_and_fallback_scorer_handle_malformed_json_and_budget()
     assert budget_sum.is_provisional is True
     assert budget_sum.one_line_pitch == "Budget desc"
     assert len(slow_tried) <= 2
+
+
+def test_repo_pipeline_aligns_tier2_flash_lite_and_tier3_flash(tmp_path: Path) -> None:
+    from git_my_parts.pipeline import RepoPipeline
+
+    db = CatalogDB(tmp_path / "pipe_tiers.db")
+    db.initialize()
+    pipe = RepoPipeline(db=db, gemini_api_key="dummy-key")
+    assert pipe.router.tier1.model_name == "gemini-decision-1"
+    assert "flash-lite" in pipe.router.tier2.model_name
+    assert "flash-lite" not in pipe.router.tier3.model_name
+    assert "flash" in pipe.router.tier3.model_name

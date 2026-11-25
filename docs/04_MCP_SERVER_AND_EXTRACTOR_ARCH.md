@@ -156,7 +156,7 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 - **저자원 원칙:** 무거운 SPA 빌드/Node 서버 없이 `FastAPI + Jinja2 + HTMX` 서버 사이드 렌더링으로 추가 메모리 30~50MB 이내에서 동작한다.
 - **인증 보호:** 관리자 비밀번호/토큰 기반 세션 쿠키(또는 Basic/Bearer 인증)로 외부 무단 수정 차단.
 - **핵심 관리 기능:**
-  1. **카탈로그 열람·필터:** `status`(`ANALYZED` / `PENDING` / `SKIPPED` / `FAILED`), `needs_review = 1`, `is_provisional = 1`, `component_type`, `taxonomy_l1/l2`, `min_stars`별 조회.
+  1. **카탈로그 열람·필터·페이지네이션:** `status`(`ANALYZED` / `PENDING` / `SKIPPED` / `EXCLUDED` / `FAILED`), `needs_review = 1`, `source`(`manual`/`auto`/`trend`/`evergreen`), `component_type`, `min_stars`별 조회, **페이지 단위 조회(`page`, `per_page` 25/50/100 + 범위 클램핑)** 및 **추가일(`created_at`) 기준 정렬(`added`, `added_asc`, `LOWER(repo_id)` 타이브레이커)** 지원.
   2. **부품 수정·보완·정리:** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`, `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`, `SKIPPED ↔ ANALYZED` 상태 전환, 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
   3. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석, `missed_viral_logs`는 동일 `repo_id` 중복 없이 최신 상태로 멱등 갱신) 및 누적 이력 확인. URL 형식이 아닌 일반 키워드 입력 시 대시보드 검색(`/?q=...`)으로 자동 유도한다.
   4. **동적 설정·키워드 관리:** `system_config`(`gate.min_stars.*`, `threshold.is_valuable.*`, `dedup.cosine_threshold`) 및 `dynamic_keywords` 웹 편집.

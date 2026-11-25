@@ -23,12 +23,14 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
 _SORT_ORDER_SQL: dict[str, str] = {
-    "score": "total_score DESC, stars DESC",
-    "score_asc": "total_score ASC, stars ASC",
-    "recent": "updated_at DESC, created_at DESC",
-    "stars": "stars DESC, total_score DESC",
-    "stars_asc": "stars ASC, total_score ASC",
-    "usage": "COALESCE(user_rating, 0) DESC, use_count DESC, total_score DESC",
+    "score": "total_score DESC, stars DESC, LOWER(repo_id) ASC",
+    "score_asc": "total_score ASC, stars ASC, LOWER(repo_id) ASC",
+    "added": "created_at DESC, LOWER(repo_id) ASC",
+    "added_asc": "created_at ASC, LOWER(repo_id) ASC",
+    "recent": "updated_at DESC, created_at DESC, LOWER(repo_id) ASC",
+    "stars": "stars DESC, total_score DESC, LOWER(repo_id) ASC",
+    "stars_asc": "stars ASC, total_score ASC, LOWER(repo_id) ASC",
+    "usage": "COALESCE(user_rating, 0) DESC, use_count DESC, total_score DESC, LOWER(repo_id) ASC",
     "name": "LOWER(repo_id) ASC",
     "name_desc": "LOWER(repo_id) DESC",
 }
@@ -452,20 +454,17 @@ class CatalogDB:
             ).fetchall()
         return [str(row["keyword"]) for row in rows]
 
-    def list_parts(
-        self,
+    @staticmethod
+    def _build_list_parts_where(
         *,
         status: str | None = None,
         component_type: str | None = None,
         needs_review: bool | None = None,
         min_stars: int = 0,
         query: str | None = None,
-        limit: int = 100,
         include_excluded: bool = True,
         source_track: str | None = None,
-        sort_by: str = "score",
-    ) -> list[PartRecord]:
-        """List catalog parts filtered by status, type, review flag, stars, or text."""
+    ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
         if status == "EXCLUDED":
@@ -506,11 +505,63 @@ class CatalogDB:
                 "OR key_features_json LIKE ?)"
             )
             params.extend([like, like, like, like])
-
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def count_parts(
+        self,
+        *,
+        status: str | None = None,
+        component_type: str | None = None,
+        needs_review: bool | None = None,
+        min_stars: int = 0,
+        query: str | None = None,
+        include_excluded: bool = True,
+        source_track: str | None = None,
+    ) -> int:
+        """Count catalog parts matching the same filter criteria as list_parts."""
+        where_sql, params = self._build_list_parts_where(
+            status=status,
+            component_type=component_type,
+            needs_review=needs_review,
+            min_stars=min_stars,
+            query=query,
+            include_excluded=include_excluded,
+            source_track=source_track,
+        )
+        sql = f"SELECT COUNT(*) FROM parts_catalog {where_sql}"
+        with self.connect() as conn:
+            return int(conn.execute(sql, params).fetchone()[0])
+
+    def list_parts(
+        self,
+        *,
+        status: str | None = None,
+        component_type: str | None = None,
+        needs_review: bool | None = None,
+        min_stars: int = 0,
+        query: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        include_excluded: bool = True,
+        source_track: str | None = None,
+        sort_by: str = "score",
+    ) -> list[PartRecord]:
+        """List catalog parts filtered by status, type, review flag, stars, or text."""
+        where_sql, params = self._build_list_parts_where(
+            status=status,
+            component_type=component_type,
+            needs_review=needs_review,
+            min_stars=min_stars,
+            query=query,
+            include_excluded=include_excluded,
+            source_track=source_track,
+        )
         order_sql = _SORT_ORDER_SQL.get(sort_by, _SORT_ORDER_SQL["score"])
-        sql = f"SELECT * FROM parts_catalog {where_sql} ORDER BY {order_sql} LIMIT ?"
-        params.append(limit)
+        safe_limit = max(1, limit)
+        safe_offset = max(0, offset)
+        sql = f"SELECT * FROM parts_catalog {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        params.extend([safe_limit, safe_offset])
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [_row_to_part(r) for r in rows]
@@ -527,51 +578,37 @@ class CatalogDB:
             return cur.rowcount > 0
 
     def get_catalog_stats(self) -> dict[str, int]:
-        """Return aggregate counts by status and review flags."""
+        """Return aggregate counts by status and review flags in a single pass."""
         with self.connect() as conn:
-            total = int(conn.execute("SELECT COUNT(*) FROM parts_catalog").fetchone()[0])
-            analyzed = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'ANALYZED'"
-                ).fetchone()[0]
-            )
-            pending = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog WHERE status = 'PENDING'"
-                ).fetchone()[0]
-            )
-            skipped = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog "
-                    "WHERE status = 'SKIPPED' "
-                    "AND drop_reason NOT IN ('user_excluded', 'marked_collection_noise')"
-                ).fetchone()[0]
-            )
-            excluded = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog "
-                    "WHERE status = 'SKIPPED' "
-                    "AND drop_reason IN ('user_excluded', 'marked_collection_noise')"
-                ).fetchone()[0]
-            )
-            needs_review = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog WHERE needs_review = 1"
-                ).fetchone()[0]
-            )
-            provisional = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM parts_catalog WHERE is_provisional = 1"
-                ).fetchone()[0]
-            )
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN status = 'ANALYZED' THEN 1 ELSE 0 END), 0) AS analyzed,
+                    COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending,
+                    COALESCE(SUM(
+                        CASE WHEN status = 'SKIPPED'
+                             AND drop_reason NOT IN ('user_excluded', 'marked_collection_noise')
+                        THEN 1 ELSE 0 END
+                    ), 0) AS skipped,
+                    COALESCE(SUM(
+                        CASE WHEN status = 'SKIPPED'
+                             AND drop_reason IN ('user_excluded', 'marked_collection_noise')
+                        THEN 1 ELSE 0 END
+                    ), 0) AS excluded,
+                    COALESCE(SUM(CASE WHEN needs_review = 1 THEN 1 ELSE 0 END), 0) AS needs_review,
+                    COALESCE(SUM(CASE WHEN is_provisional = 1 THEN 1 ELSE 0 END), 0) AS provisional
+                FROM parts_catalog
+                """
+            ).fetchone()
         return {
-            "total": total,
-            "analyzed": analyzed,
-            "pending": pending,
-            "skipped": skipped,
-            "excluded": excluded,
-            "needs_review": needs_review,
-            "provisional": provisional,
+            "total": int(row["total"]),
+            "analyzed": int(row["analyzed"]),
+            "pending": int(row["pending"]),
+            "skipped": int(row["skipped"]),
+            "excluded": int(row["excluded"]),
+            "needs_review": int(row["needs_review"]),
+            "provisional": int(row["provisional"]),
         }
 
     def list_all_config(self) -> dict[str, str]:

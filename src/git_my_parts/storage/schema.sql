@@ -71,6 +71,10 @@ CREATE INDEX IF NOT EXISTS idx_parts_total_score ON parts_catalog(total_score DE
 CREATE INDEX IF NOT EXISTS idx_parts_primary ON parts_catalog(primary_repo_id);
 CREATE INDEX IF NOT EXISTS idx_parts_use_count ON parts_catalog(use_count DESC) WHERE use_count > 0;
 CREATE INDEX IF NOT EXISTS idx_parts_provisional ON parts_catalog(is_provisional) WHERE is_provisional = 1;
+CREATE INDEX IF NOT EXISTS idx_parts_created_at ON parts_catalog(created_at DESC, LOWER(repo_id));
+CREATE INDEX IF NOT EXISTS idx_parts_updated_at ON parts_catalog(updated_at DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_parts_stars ON parts_catalog(stars DESC, total_score DESC);
+CREATE INDEX IF NOT EXISTS idx_parts_needs_review ON parts_catalog(needs_review) WHERE needs_review = 1;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS parts_fts USING fts5(
     repo_id UNINDEXED,
@@ -114,6 +118,7 @@ CREATE TABLE IF NOT EXISTS missed_viral_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_missed_category ON missed_viral_logs(miss_category);
+CREATE INDEX IF NOT EXISTS idx_missed_repo_id ON missed_viral_logs(repo_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS dynamic_keywords (
     keyword TEXT PRIMARY KEY,

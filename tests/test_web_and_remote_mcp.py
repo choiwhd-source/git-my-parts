@@ -1026,3 +1026,71 @@ async def test_web_analyze_in_progress_rate_limit_and_external_error_ux(tmp_path
         detail_err = await client.get("/parts/o/extfail?notice=error", headers=html_headers)
         assert detail_err.status_code == 200
         assert "외부 API 오류" in detail_err.text
+
+
+@pytest.mark.asyncio
+async def test_web_dashboard_pagination_added_sort_and_provisional_badge(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "web_page.db")
+    db.initialize()
+    for i in range(1, 31):
+        rid = f"o/item-{i:02d}"
+        db.upsert_part(
+            PartRecord(
+                repo_id=rid,
+                url=f"https://github.com/{rid}",
+                status="ANALYZED",
+                analyzed_by="gemini-3.5-flash-lite" if i == 1 else "gemini-decision-1",
+                is_provisional=(i == 1),
+                scores=RubricScores(total_score=4.0),
+                one_line_pitch=f"Pitch {i:02d}",
+            )
+        )
+    with db.write_tx() as conn:
+        for i in range(1, 31):
+            day = f"2026-11-{i:02d} 09:00:00"
+            conn.execute(
+                "UPDATE parts_catalog SET created_at = ? WHERE repo_id = ?",
+                (day, f"o/item-{i:02d}"),
+            )
+
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Page 1 default per_page=25, sort=added (newest first: item-30..item-06)
+        p1 = await client.get("/?sort=added", headers=headers)
+        assert p1.status_code == 200
+        assert "추가일" in p1.text
+        assert "2026-11-30" in p1.text
+        assert "o/item-30" in p1.text
+        assert "o/item-05" not in p1.text
+        assert "총 30건 중 1–25건" in p1.text
+
+        # Page 2 shows remaining 5 items (item-05..item-01)
+        p2 = await client.get("/?sort=added&page=2&per_page=25", headers=headers)
+        assert p2.status_code == 200
+        assert "o/item-05" in p2.text
+        assert "o/item-01" in p2.text
+        assert "o/item-30" not in p2.text
+        assert "총 30건 중 26–30건" in p2.text
+
+        # Out-of-range page and invalid per_page clamp safely
+        clamped = await client.get("/?sort=added_asc&page=999&per_page=9999", headers=headers)
+        assert clamped.status_code == 200
+        assert "o/item-30" in clamped.text
+        assert "총 30건 중 26–30건" in clamped.text
+
+        bad_page = await client.get("/?page=abc&per_page=50", headers=headers)
+        assert bad_page.status_code == 200
+        assert "총 30건 중 1–30건" in bad_page.text
+
+        # Detail page distinguishes official vs provisional model
+        d_prov = await client.get("/parts/o/item-01", headers=headers)
+        assert d_prov.status_code == 200
+        assert "임시 폴백" in d_prov.text
+
+        d_official = await client.get("/parts/o/item-30", headers=headers)
+        assert d_official.status_code == 200
+        assert "정식 채점" in d_official.text
