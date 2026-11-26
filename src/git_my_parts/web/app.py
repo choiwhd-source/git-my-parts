@@ -24,6 +24,8 @@ from git_my_parts.mcp_server.server import (
 )
 from git_my_parts.models import (
     FEEDBACK_TAGS,
+    SYSTEM_CONFIG_SPEC_MAP,
+    SYSTEM_CONFIG_SPECS,
     TAXONOMY_L2_LABELS,
     TAXONOMY_L2_TO_L1,
     AdoptionStatus,
@@ -32,6 +34,7 @@ from git_my_parts.models import (
     PartReview,
     PartStatus,
     derive_taxonomy_l1,
+    validate_config_value,
 )
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
 from git_my_parts.scorer.self_healing import SelfHealingWorker
@@ -549,11 +552,28 @@ def create_web_app(
 
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(request: Request, harvest_notice: str = "") -> Response:
+        raw_configs = db.list_all_config()
+        grouped: dict[str, list[dict[str, object]]] = {}
+        for spec in SYSTEM_CONFIG_SPECS:
+            cur = raw_configs.get(spec.key, spec.default)
+            grouped.setdefault(spec.group, []).append(
+                {
+                    "spec": spec,
+                    "current_value": cur,
+                    "is_modified": cur != spec.default,
+                }
+            )
+        config_groups = [{"group": g, "items": items} for g, items in grouped.items()]
+        custom_configs = {
+            k: v for k, v in raw_configs.items() if k not in SYSTEM_CONFIG_SPEC_MAP
+        }
         return templates.TemplateResponse(
             request,
             "settings.html",
             {
-                "configs": db.list_all_config(),
+                "configs": raw_configs,
+                "config_groups": config_groups,
+                "custom_configs": custom_configs,
                 "keywords": db.list_all_keywords(),
                 "awesome_seeds": db.list_all_awesome_seeds(),
                 "missed_logs": db.list_missed_viral_logs(limit=50),
@@ -617,8 +637,25 @@ def create_web_app(
         config_key: str = Form(...),
         config_value: str = Form(...),
     ) -> Response:
-        db.set_config(config_key.strip(), config_value.strip(), source="manual")
-        return RedirectResponse(url="/settings", status_code=303)
+        key = config_key.strip()
+        try:
+            normalized = validate_config_value(key, config_value)
+        except ValueError as exc:
+            msg = quote(f"설정 오류 ({key}): {exc}")
+            return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+        db.set_config(key, normalized, source="manual")
+        msg = quote(f"설정을 저장했습니다: {key} = {normalized}")
+        return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+
+    @app.post("/settings/config/{config_key:path}/reset")
+    async def reset_config(config_key: str) -> Response:
+        spec = SYSTEM_CONFIG_SPEC_MAP.get(config_key)
+        if spec is None:
+            msg = quote(f"알 수 없는 기본 설정 키입니다: {config_key}")
+            return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+        db.set_config(spec.key, spec.default, source="seed")
+        msg = quote(f"기본값으로 복원했습니다: {spec.key} = {spec.default}")
+        return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
 
     @app.post("/settings/keywords")
     async def add_keyword(

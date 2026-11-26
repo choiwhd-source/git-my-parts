@@ -108,3 +108,34 @@ def test_domain_models_are_frozen_and_validated() -> None:
             url="https://github.com/owner/bad",
             component_type="InvalidType",  # type: ignore[arg-type]
         )
+
+
+def test_scoring_policy_and_config_validation() -> None:
+    from git_my_parts.models import (
+        SYSTEM_CONFIG_SPECS,
+        ScoringPolicy,
+        validate_config_value,
+    )
+
+    assert len(SYSTEM_CONFIG_SPECS) >= 15
+    assert validate_config_value("gate.min_stars.default", " 3500 ") == "3500"
+    assert validate_config_value("search.fusion_mode", "rrf") == "rrf"
+    assert validate_config_value("custom.unknown_key", " anything ") == "anything"
+
+    with pytest.raises(ValueError):
+        validate_config_value("score.trend.star_log_slope", "2.5")
+    with pytest.raises(ValueError):
+        validate_config_value("gate.min_stars.default", "abc")
+    with pytest.raises(ValueError):
+        validate_config_value("search.fusion_mode", "invalid")
+
+    policy = ScoringPolicy.from_config(
+        {
+            "score.trend.star_log_slope": "0.80",
+            "review.low_confidence_threshold": "not-a-number",
+            "score.maintenance.no_release_activity_base": "99.0",
+        }
+    )
+    assert policy.star_log_slope == pytest.approx(0.80)
+    assert policy.low_confidence_threshold == pytest.approx(0.65)
+    assert policy.no_release_activity_base == pytest.approx(4.50)

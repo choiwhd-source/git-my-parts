@@ -1184,3 +1184,35 @@ async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_p
         assert "65 / 100" in skill_detail.text
         assert "claude-code" in skill_detail.text
         assert "Potential hardcoded secret detected" in skill_detail.text
+
+        # 5. Structured /settings UI validates ranges and supports reset to default
+        settings_resp = await client.get("/settings", headers=headers)
+        assert settings_resp.status_code == 200
+        assert "팩트 채점 공식" in settings_resp.text
+        assert "score.trend.star_log_slope" in settings_resp.text
+
+        bad_cfg = await client.post(
+            "/settings/config",
+            headers=headers,
+            data={"config_key": "score.trend.star_log_slope", "config_value": "9.99"},
+            follow_redirects=False,
+        )
+        assert bad_cfg.status_code == 303
+        assert db.get_config("score.trend.star_log_slope") == "0.72"
+
+        ok_cfg = await client.post(
+            "/settings/config",
+            headers=headers,
+            data={"config_key": "score.trend.star_log_slope", "config_value": "0.80"},
+            follow_redirects=False,
+        )
+        assert ok_cfg.status_code == 303
+        assert db.get_config("score.trend.star_log_slope") == "0.80"
+
+        reset_cfg = await client.post(
+            "/settings/config/score.trend.star_log_slope/reset",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert reset_cfg.status_code == 303
+        assert db.get_config("score.trend.star_log_slope") == "0.72"

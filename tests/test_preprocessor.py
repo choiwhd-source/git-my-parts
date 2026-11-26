@@ -147,6 +147,27 @@ def test_extract_dependency_weight_across_ecosystems() -> None:
     assert node_pkg.weight == 2
 
 
+def test_extract_dependency_weight_detects_dynamic_and_poetry_pyproject() -> None:
+    vllm_like = extract_dependency_weight(
+        manifest_name="pyproject.toml",
+        manifest_content='[project]\nname = "vllm"\ndynamic = ["dependencies"]\n',
+        tree_paths=["pyproject.toml", "requirements/cuda.txt", "setup.py"],
+    )
+    assert vllm_like.weight >= 3
+    assert "0 packages" not in vllm_like.summary
+
+    poetry_pkg = extract_dependency_weight(
+        manifest_name="pyproject.toml",
+        manifest_content=(
+            '[tool.poetry.dependencies]\npython = "^3.11"\n'
+            'torch = "^2.3"\nhttpx = "^0.27"\n'
+        ),
+    )
+    assert poetry_pkg.package_count == 2
+    assert "torch" in poetry_pkg.heavy_packages
+    assert poetry_pkg.weight >= 4
+
+
 def test_detect_static_flags_and_metrics() -> None:
     raw_paths = [
         "README.md",

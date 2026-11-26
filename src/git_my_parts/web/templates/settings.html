@@ -69,22 +69,80 @@
 </div>
 
 <div class="panel">
-  <h3 style="margin-top:0;">시스템 설정 (system_config)</h3>
-  <form method="post" action="/settings/config" class="inline" style="margin-bottom:12px;">
-    <input name="config_key" placeholder="예: gate.min_stars.default" required />
-    <input name="config_value" placeholder="예: 2000" required />
-    <button type="submit">설정 저장</button>
-  </form>
+  <h3 style="margin-top:0;">시스템 설정 (수치 공식 · 임계치 · 검색 정책)</h3>
+  <p style="color:var(--muted);font-size:0.84rem;margin-top:0;">
+    코드 수정 없이 수집 게이트, AI 가치 판별, 팩트 채점 공식, 검색 파라미터를 즉시 조정할 수 있습니다. (저장 시 허용 범위 검증)
+  </p>
+  {% for grp in config_groups %}
+  <h4 style="margin:14px 0 6px 0;color:var(--accent);">{{ grp.group }}</h4>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Key</th><th>Value</th></tr></thead>
+    <thead><tr><th>항목 / 설명</th><th>허용 범위 (기본값)</th><th>현재 값 및 변경</th></tr></thead>
     <tbody>
-      {% for k, v in configs.items() %}
-      <tr><td><code>{{ k }}</code></td><td>{{ v }}</td></tr>
+      {% for item in grp["items"] %}
+      {% set s = item.spec %}
+      <tr>
+        <td>
+          <strong>{{ s.label }}</strong> <code style="font-size:0.78rem;color:var(--muted);">{{ s.key }}</code><br/>
+          <span style="color:var(--muted);font-size:0.8rem;">{{ s.description }}</span>
+        </td>
+        <td style="white-space:nowrap;color:var(--muted);font-size:0.82rem;">
+          {% if s.value_type == "choice" %}
+            {{ s.choices | join(" / ") }}
+          {% else %}
+            {{ s.min_val|int if s.value_type == "int" else s.min_val }} ~ {{ s.max_val|int if s.value_type == "int" else s.max_val }}
+          {% endif %}
+          <br/>(기본: <code>{{ s.default }}</code>)
+        </td>
+        <td>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <form method="post" action="/settings/config" class="compact-inline">
+              <input type="hidden" name="config_key" value="{{ s.key }}" />
+              {% if s.value_type == "choice" %}
+              <select name="config_value" style="padding:5px 8px;">
+                {% for ch in s.choices %}
+                <option value="{{ ch }}" {% if item.current_value == ch %}selected{% endif %}>{{ ch }}</option>
+                {% endfor %}
+              </select>
+              {% else %}
+              <input name="config_value" type="number" step="{{ '1' if s.value_type == 'int' else 'any' }}" min="{{ s.min_val }}" max="{{ s.max_val }}" value="{{ item.current_value }}" style="width:105px;padding:5px 8px;" required />
+              {% endif %}
+              <button type="submit" style="padding:5px 10px;font-size:0.82rem;">저장</button>
+            </form>
+            {% if item.is_modified %}
+            <form method="post" action="/settings/config/{{ s.key }}/reset">
+              <button type="submit" class="secondary" style="padding:5px 8px;font-size:0.78rem;">기본값</button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>
   </div>
+  {% endfor %}
+
+  <details style="margin-top:12px;">
+    <summary style="cursor:pointer;color:var(--muted);font-size:0.85rem;">고급: 커스텀 설정 키 직접 추가 / 조회</summary>
+    <form method="post" action="/settings/config" class="inline" style="margin:10px 0;">
+      <input name="config_key" placeholder="예: custom.my_key" required />
+      <input name="config_value" placeholder="예: value" required />
+      <button type="submit" class="secondary">저장</button>
+    </form>
+    {% if custom_configs %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Key</th><th>Value</th></tr></thead>
+      <tbody>
+        {% for k, v in custom_configs.items() %}
+        <tr><td><code>{{ k }}</code></td><td>{{ v }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+  </details>
 </div>
 
 <div class="panel">

@@ -101,6 +101,7 @@
 - **유형별 임계치 및 고스타 경계선 승격:** `Prompt_Skill`과 `Planning_Spec_Workflow`는 `threshold = 0.60`을 적용하고, Stage 3a 입력에 GitHub `description`·`topics`를 포함한다. 또한 `threshold - 0.10 <= is_valuable_prob < threshold` 경계 구간이더라도 `stars >= 10,000` 및 `total_score >= 3.8`을 충족하는 고검증 레포는 `SKIPPED` 대신 `ANALYZED` + `needs_review = True`로 승격한다.
 - **신뢰도 폴백:** `Decision 1`의 `confidence < 0.65`인 애매한 레포는 `needs_review = True` 플래그를 달아 추후 검토 대상으로 분리.
 - **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다.
+- **설정 주도형 채점 정책 (`ScoringPolicy` + `SYSTEM_CONFIG_SPECS`):** 팩트 채점 수치(`score.trend.star_log_slope=0.72`, `score.trend.star_weight=0.60`, `score.quality.non_code_single_template_bonus=1.20`, `score.lightness.non_code_manifest_penalty=0.50`, `score.maintenance.no_release_activity_base=4.00`)와 검토 기준(`review.*`)을 `system_config`로 외부화하여 코드 수정 없이 `/settings`에서 튜닝할 수 있다. 또한 `pyproject.toml`의 `dynamic = ["dependencies"]`·`[tool.poetry.dependencies]`·`requirements/`·`setup.py`를 감지해 대형 Python 프레임워크가 `0 packages` 만점으로 오판되는 문제를 차단한다.
 
 ---
 

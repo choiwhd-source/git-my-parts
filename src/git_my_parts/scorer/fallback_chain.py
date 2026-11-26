@@ -12,6 +12,7 @@ from git_my_parts.models import (
     PartStatus,
     Priority,
     RubricScores,
+    ScoringPolicy,
     SourceTrack,
     derive_taxonomy_l1,
 )
@@ -132,14 +133,16 @@ class FallbackChainRouter:
             return FallbackOutcome(status="PENDING")
 
         # Stage 3b: compute type-specific Python fact scores and blend with AI scores.
-        fact = compute_fact_scores(preprocessed.static_metrics, decision.component_type)
+        config_map = self.db.list_all_config()
+        policy = ScoringPolicy.from_config(config_map)
+        fact = compute_fact_scores(
+            preprocessed.static_metrics, decision.component_type, policy=policy
+        )
         blended = blend_rubric_scores(fact, decision.qualitative)
         taxonomy_l1 = derive_taxonomy_l1(decision.taxonomy_l2)
 
-        default_thresh = float(self.db.get_config("threshold.is_valuable.default", "0.70") or 0.70)
-        type_thresh_raw = self.db.get_config(
-            f"threshold.is_valuable.{decision.component_type}"
-        )
+        default_thresh = float(config_map.get("threshold.is_valuable.default", "0.70") or 0.70)
+        type_thresh_raw = config_map.get(f"threshold.is_valuable.{decision.component_type}")
         threshold = float(type_thresh_raw) if type_thresh_raw is not None else default_thresh
 
         status: PartStatus = "ANALYZED"
@@ -148,9 +151,9 @@ class FallbackChainRouter:
         borderline_promoted = False
         if source_track != "manual" and decision.is_valuable_prob < threshold:
             is_high_star_borderline = (
-                decision.is_valuable_prob >= (threshold - HIGH_STAR_BORDERLINE_MARGIN)
-                and preprocessed.static_metrics.stars >= HIGH_STAR_BORDERLINE_MIN_STARS
-                and blended.total_score >= HIGH_STAR_BORDERLINE_MIN_SCORE
+                decision.is_valuable_prob >= (threshold - policy.borderline_margin)
+                and preprocessed.static_metrics.stars >= policy.borderline_min_stars
+                and blended.total_score >= policy.borderline_min_score
             )
             if is_high_star_borderline:
                 borderline_promoted = True
@@ -164,7 +167,8 @@ class FallbackChainRouter:
         return FallbackOutcome(
             status=status,
             is_provisional=is_provisional,
-            needs_review=(blended.confidence < LOW_CONFIDENCE_THRESHOLD) or borderline_promoted,
+            needs_review=(blended.confidence < policy.low_confidence_threshold)
+            or borderline_promoted,
             analyzed_by=used_model,
             drop_stage=drop_stage,
             drop_reason=drop_reason,

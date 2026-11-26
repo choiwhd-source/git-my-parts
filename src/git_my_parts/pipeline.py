@@ -285,6 +285,11 @@ class RepoPipeline:
                     or DEFAULT_MIN_STARS
                 )
 
+            raw_paths = [e.path for e in bundle["entries"]]
+            has_changelog = any(
+                p.rsplit("/", 1)[-1].lower().startswith(("changelog", "releases"))
+                for p in raw_paths
+            )
             pre = preprocess_repository(
                 repo_id=repo_id,
                 readme_text=bundle["readme_text"],
@@ -301,6 +306,7 @@ class RepoPipeline:
                 pushed_days_ago=max(0, (now - pushed_at).days),
                 created_days_ago=max(1, (now - created_at).days),
                 open_issues_count=int(meta.get("open_issues_count", 0)),
+                has_releases=has_changelog,
                 description=str(meta.get("description") or ""),
                 topics=[str(t) for t in meta.get("topics", [])],
             )

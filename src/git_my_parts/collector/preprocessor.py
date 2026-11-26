@@ -400,6 +400,8 @@ def _is_cjk_duplicate_block(block: str) -> bool:
 def extract_dependency_weight(
     manifest_name: str | None,
     manifest_content: str | None,
+    *,
+    tree_paths: Sequence[str] = (),
 ) -> DependencyResult:
     """Parse a root dependency manifest into a 1-5 dependency weight and summary."""
     if not manifest_name or not manifest_content:
@@ -413,6 +415,31 @@ def extract_dependency_weight(
     packages = _parse_manifest_packages(manifest_name, manifest_content)
     heavy = sorted({pkg for pkg in packages if pkg.lower() in HEAVY_PACKAGES})
     count = len(packages)
+
+    has_dynamic_py = False
+    if manifest_name.lower() == "pyproject.toml" and count == 0:
+        try:
+            tdata = tomllib.loads(manifest_content)
+            dyn = tdata.get("project", {}).get("dynamic", [])
+            if isinstance(dyn, list) and "dependencies" in [str(d).lower() for d in dyn]:
+                has_dynamic_py = True
+        except tomllib.TOMLDecodeError:
+            pass
+    if not has_dynamic_py and manifest_name.lower() == "pyproject.toml" and count == 0:
+        lower_tree = [p.lower() for p in tree_paths]
+        if any(
+            p == "setup.py" or p.startswith("requirements/") or p.endswith("/requirements.txt")
+            for p in lower_tree
+        ):
+            has_dynamic_py = True
+
+    if count == 0 and has_dynamic_py:
+        return DependencyResult(
+            weight=3,
+            package_count=0,
+            heavy_packages=[],
+            summary=f"dynamic/external deps ({manifest_name})",
+        )
 
     if count == 0:
         weight = 1
@@ -442,11 +469,22 @@ def _parse_manifest_packages(manifest_name: str, content: str) -> list[str]:
     if lower_name == "pyproject.toml":
         try:
             data = tomllib.loads(content)
-            deps = data.get("project", {}).get("dependencies", [])
+            project_tbl = data.get("project", {})
+            deps = list(project_tbl.get("dependencies", []) or [])
+            opt_deps = project_tbl.get("optional-dependencies", {})
+            if isinstance(opt_deps, dict):
+                for group_vals in opt_deps.values():
+                    if isinstance(group_vals, list):
+                        deps.extend(group_vals)
             for dep in deps:
                 name = re.split(r"[<>=!~;\[\s]", str(dep).strip(), maxsplit=1)[0]
                 if name:
                     packages.append(name.lower())
+            poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+            if isinstance(poetry_deps, dict):
+                for pkg_name in poetry_deps:
+                    if str(pkg_name).lower() != "python":
+                        packages.append(str(pkg_name).lower())
         except tomllib.TOMLDecodeError:
             pass
     elif lower_name == "requirements.txt":
@@ -622,7 +660,7 @@ def preprocess_repository(
             static_metrics=base_static_metrics,
         )
 
-    dep = extract_dependency_weight(manifest_name, manifest_content)
+    dep = extract_dependency_weight(manifest_name, manifest_content, tree_paths=raw_paths)
     flags = detect_static_flags(
         raw_paths, manifest_content=manifest_content, readme_text=readme_text
     )

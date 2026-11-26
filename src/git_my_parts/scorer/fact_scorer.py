@@ -4,7 +4,7 @@ import math
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from git_my_parts.models import ComponentType, StaticMetrics
+from git_my_parts.models import ComponentType, ScoringPolicy, StaticMetrics
 
 NON_CODE_COMPONENT_TYPES: frozenset[str] = frozenset(
     {"Planning_Spec_Workflow", "Prompt_Skill"}
@@ -31,8 +31,11 @@ def _clamp(value: float) -> float:
 def compute_fact_scores(
     metrics: StaticMetrics,
     component_type: ComponentType,
+    *,
+    policy: ScoringPolicy | None = None,
 ) -> FactScores:
     """Compute 3.5 objective rubric dimensions after component_type is known."""
+    p = policy or ScoringPolicy()
     is_non_code = component_type in NON_CODE_COMPONENT_TYPES
 
     # 1. Maintenance (70% recency + 30% release/issue activity)
@@ -58,22 +61,29 @@ def compute_fact_scores(
         else:
             recency = 1.0
 
-    activity = (4.5 if metrics.has_releases else 3.0) + (
+    activity = (4.5 if metrics.has_releases else p.no_release_activity_base) + (
         0.5 if metrics.open_issues_count > 0 else 0.0
     )
     maintenance = _clamp(0.70 * recency + 0.30 * min(5.0, activity))
 
-    # 2. Proven popularity (60% cumulative star scale + 40% fork volume/ratio)
-    star_score = min(5.0, max(1.0, 1.0 + math.log10(max(1, metrics.stars)) * 0.85))
+    # 2. Proven popularity (cumulative star scale + fork volume/ratio)
+    star_score = min(5.0, max(1.0, 1.0 + math.log10(max(1, metrics.stars)) * p.star_log_slope))
     fork_vol_score = min(5.0, max(1.0, 1.0 + math.log10(max(1, metrics.forks + 1)) * 1.0))
     fork_ratio = metrics.forks / max(1, metrics.stars)
     fork_ratio_score = min(5.0, 1.0 + fork_ratio * 20.0)
     fork_score = 0.60 * fork_vol_score + 0.40 * fork_ratio_score
-    trend = _clamp(0.60 * star_score + 0.40 * fork_score)
+    trend = _clamp(p.star_weight * star_score + (1.0 - p.star_weight) * fork_score)
 
-    # 3. Lightness (pure non-code specs/prompts always receive 5.00)
+    # 3. Lightness (pure spec/prompt gets 5.00; manifest-backed non-code apps get soft penalty)
     if is_non_code:
-        lightness = MAX_RUBRIC_SCORE
+        has_real_manifest = (
+            metrics.dependency_weight > 1
+            and not metrics.dependency_summary.startswith("0 packages")
+        )
+        if has_real_manifest:
+            lightness = _clamp(5.0 - p.non_code_manifest_penalty * (metrics.dependency_weight - 1))
+        else:
+            lightness = MAX_RUBRIC_SCORE
     else:
         lightness = _clamp(6.0 - float(metrics.dependency_weight))
 
@@ -82,6 +92,8 @@ def compute_fact_scores(
         raw_q = 1.0
         if metrics.structured_template_count >= 2:
             raw_q += 2.0
+        elif metrics.structured_template_count == 1:
+            raw_q += p.non_code_single_template_bonus
         if metrics.has_license:
             raw_q += 0.5
         if metrics.has_usage_guide_section:

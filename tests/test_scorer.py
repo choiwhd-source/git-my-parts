@@ -792,3 +792,40 @@ async def test_prompt_skill_threshold_high_star_borderline_and_metadata_context(
     await fb.score(pre_skill, {})
     assert "Description: Reusable skill pack" in seen_inputs[0]
     assert "Topics: agent-skills, claude-code" in seen_inputs[0]
+
+
+def test_fact_scorer_uses_scoring_policy_and_fixes_ceilings() -> None:
+    from git_my_parts.models import ScoringPolicy
+
+    # 1. Maintenance reaches 5.0 with default policy or has_releases=True
+    m_rel = StaticMetrics(
+        stars=10_000, forks=1_000, pushed_days_ago=2, open_issues_count=5, has_releases=True
+    )
+    assert compute_fact_scores(m_rel, "Code_Tool").maintenance == pytest.approx(5.0, abs=0.01)
+
+    # 2. Single-template non-code part gets partial bonus (no cliff drop to 1.0)
+    single_tpl = StaticMetrics(
+        stars=5000, structured_template_count=1, has_license=True, has_usage_guide_section=True
+    )
+    f_single = compute_fact_scores(single_tpl, "Prompt_Skill")
+    assert f_single.base_quality >= 4.0
+
+    # 3. Non-code repo with real manifest dependencies is penalized softly, not 5.0
+    app_skill = StaticMetrics(
+        stars=5000, dependency_weight=4, dependency_summary="25 packages (package.json)"
+    )
+    f_app = compute_fact_scores(app_skill, "Prompt_Skill")
+    assert f_app.lightness < 5.0
+
+    # 4. Trend slope differentiates 1K vs 10K vs 100K stars
+    s_1k = compute_fact_scores(StaticMetrics(stars=1000, forks=100), "Code_Tool").trend
+    s_10k = compute_fact_scores(StaticMetrics(stars=10000, forks=1000), "Code_Tool").trend
+    s_100k = compute_fact_scores(StaticMetrics(stars=100000, forks=10000), "Code_Tool").trend
+    assert s_1k < s_10k < s_100k
+
+    # 5. Custom policy overrides slope
+    steep = ScoringPolicy(star_log_slope=0.95)
+    s_10k_steep = compute_fact_scores(
+        StaticMetrics(stars=10000, forks=1000), "Code_Tool", policy=steep
+    ).trend
+    assert s_10k_steep > s_10k

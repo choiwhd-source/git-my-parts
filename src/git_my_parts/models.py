@@ -1,5 +1,6 @@
 """Immutable domain models, canonical taxonomy mappings, and rubric profiles."""
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -145,16 +146,274 @@ RUBRIC_WEIGHT_PROFILES: dict[SortPreference, dict[str, float]] = {
     },
 }
 
-DEFAULT_SYSTEM_CONFIG: dict[str, str] = {
-    "threshold.is_valuable.default": "0.70",
-    "threshold.is_valuable.Planning_Spec_Workflow": "0.60",
-    "threshold.is_valuable.Prompt_Skill": "0.60",
-    "gate.min_stars.default": "2000",
-    "gate.min_stars.niche": "1000",
-    "dedup.cosine_threshold": "0.90",
-    "search.bm25_k": "2.0",
-    "search.fusion_mode": "linear",
-}
+class _FrozenModel(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class ConfigFieldSpec(_FrozenModel):
+    """Metadata and validation bounds for a dynamic system_config parameter."""
+
+    key: str
+    group: str
+    label: str
+    description: str
+    value_type: Literal["int", "float", "choice"]
+    default: str
+    min_val: float | None = None
+    max_val: float | None = None
+    choices: tuple[str, ...] = ()
+
+
+SYSTEM_CONFIG_SPECS: tuple[ConfigFieldSpec, ...] = (
+    ConfigFieldSpec(
+        key="gate.min_stars.default",
+        group="수집 게이트",
+        label="기본 최소 스타",
+        description="일반 트랙 자동 수집 시 최소 스타 기준",
+        value_type="int",
+        default="2000",
+        min_val=0,
+        max_val=50000,
+    ),
+    ConfigFieldSpec(
+        key="gate.min_stars.niche",
+        group="수집 게이트",
+        label="특화 분야 최소 스타",
+        description="MCP·스펙·게임 등 특화 토픽 최소 스타 기준",
+        value_type="int",
+        default="1000",
+        min_val=0,
+        max_val=50000,
+    ),
+    ConfigFieldSpec(
+        key="threshold.is_valuable.default",
+        group="AI 가치 판별 · 검토",
+        label="기본 가치 통과 확률",
+        description="Code_Tool / MCP_Server 기본 통과 임계치",
+        value_type="float",
+        default="0.70",
+        min_val=0.30,
+        max_val=0.95,
+    ),
+    ConfigFieldSpec(
+        key="threshold.is_valuable.Planning_Spec_Workflow",
+        group="AI 가치 판별 · 검토",
+        label="기획/스펙 통과 확률",
+        description="Planning_Spec_Workflow 유형 통과 임계치",
+        value_type="float",
+        default="0.60",
+        min_val=0.30,
+        max_val=0.95,
+    ),
+    ConfigFieldSpec(
+        key="threshold.is_valuable.Prompt_Skill",
+        group="AI 가치 판별 · 검토",
+        label="프롬프트/스킬 통과 확률",
+        description="Prompt_Skill 유형 통과 임계치",
+        value_type="float",
+        default="0.60",
+        min_val=0.30,
+        max_val=0.95,
+    ),
+    ConfigFieldSpec(
+        key="review.low_confidence_threshold",
+        group="AI 가치 판별 · 검토",
+        label="검토 필요 확신도 기준",
+        description="AI 확신도가 이 값 미만이면 검토 필요 표시",
+        value_type="float",
+        default="0.65",
+        min_val=0.30,
+        max_val=0.95,
+    ),
+    ConfigFieldSpec(
+        key="review.borderline_min_stars",
+        group="AI 가치 판별 · 검토",
+        label="경계선 승격 최소 스타",
+        description="임계치 직전 경계선 레포를 검토 필요로 승격할 최소 스타",
+        value_type="int",
+        default="10000",
+        min_val=1000,
+        max_val=200000,
+    ),
+    ConfigFieldSpec(
+        key="review.borderline_min_score",
+        group="AI 가치 판별 · 검토",
+        label="경계선 승격 최소 점수",
+        description="경계선 승격에 필요한 최소 종합 점수",
+        value_type="float",
+        default="3.80",
+        min_val=2.50,
+        max_val=4.80,
+    ),
+    ConfigFieldSpec(
+        key="review.borderline_margin",
+        group="AI 가치 판별 · 검토",
+        label="경계선 승격 허용 폭",
+        description="임계치 아래로 허용할 확률 마진 (threshold - margin)",
+        value_type="float",
+        default="0.10",
+        min_val=0.00,
+        max_val=0.30,
+    ),
+    ConfigFieldSpec(
+        key="score.trend.star_log_slope",
+        group="팩트 채점 공식",
+        label="스타 로그 기울기",
+        description="score_trend의 log10(stars) 기울기 (낮출수록 고스타 변별력 증가)",
+        value_type="float",
+        default="0.72",
+        min_val=0.40,
+        max_val=1.00,
+    ),
+    ConfigFieldSpec(
+        key="score.trend.star_weight",
+        group="팩트 채점 공식",
+        label="인기도 스타 비중",
+        description="score_trend 내 스타 비중 (나머지는 포크 비중)",
+        value_type="float",
+        default="0.60",
+        min_val=0.20,
+        max_val=0.90,
+    ),
+    ConfigFieldSpec(
+        key="score.quality.non_code_single_template_bonus",
+        group="팩트 채점 공식",
+        label="단일 템플릿 보너스",
+        description="비코드 부품에 핵심 템플릿이 1개일 때 부여할 기초 품질 가점",
+        value_type="float",
+        default="1.20",
+        min_val=0.00,
+        max_val=2.50,
+    ),
+    ConfigFieldSpec(
+        key="score.lightness.non_code_manifest_penalty",
+        group="팩트 채점 공식",
+        label="비코드 매니페스트 감점 계수",
+        description="비코드 부품에 실제 패키지 매니페스트가 있을 때 등급당 감점",
+        value_type="float",
+        default="0.50",
+        min_val=0.00,
+        max_val=1.00,
+    ),
+    ConfigFieldSpec(
+        key="score.maintenance.no_release_activity_base",
+        group="팩트 채점 공식",
+        label="릴리즈 미감지 기본 활성도",
+        description="릴리즈/Changelog 미감지 시 유지보수 활성도 기본값",
+        value_type="float",
+        default="4.00",
+        min_val=2.50,
+        max_val=4.50,
+    ),
+    ConfigFieldSpec(
+        key="dedup.cosine_threshold",
+        group="검색 · 중복",
+        label="중복 군집 코사인 임계치",
+        description="4조건 중복 그룹핑 시 임베딩 유사도 기준",
+        value_type="float",
+        default="0.90",
+        min_val=0.70,
+        max_val=0.99,
+    ),
+    ConfigFieldSpec(
+        key="search.bm25_k",
+        group="검색 · 중복",
+        label="FTS5 BM25 정규화 k",
+        description="키워드 점수 포화 곡선 상수",
+        value_type="float",
+        default="2.0",
+        min_val=0.5,
+        max_val=10.0,
+    ),
+    ConfigFieldSpec(
+        key="search.fusion_mode",
+        group="검색 · 중복",
+        label="하이브리드 결합 방식",
+        description="검색 점수 결합 전략 (linear 또는 rrf)",
+        value_type="choice",
+        default="linear",
+        choices=("linear", "rrf"),
+    ),
+)
+
+SYSTEM_CONFIG_SPEC_MAP: dict[str, ConfigFieldSpec] = {s.key: s for s in SYSTEM_CONFIG_SPECS}
+
+DEFAULT_SYSTEM_CONFIG: dict[str, str] = {s.key: s.default for s in SYSTEM_CONFIG_SPECS}
+
+
+def validate_config_value(key: str, raw_value: str) -> str:
+    """Validate and normalize a system_config value against SYSTEM_CONFIG_SPECS."""
+    cleaned = raw_value.strip()
+    spec = SYSTEM_CONFIG_SPEC_MAP.get(key)
+    if spec is None:
+        return cleaned
+    if spec.value_type == "choice":
+        if cleaned not in spec.choices:
+            raise ValueError(f"Must be one of: {', '.join(spec.choices)}")
+        return cleaned
+    try:
+        num = float(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Expected a {spec.value_type} number") from exc
+    if spec.value_type == "int":
+        if not num.is_integer():
+            raise ValueError("Expected an integer value")
+        int_val = int(num)
+        if spec.min_val is not None and int_val < int(spec.min_val):
+            raise ValueError(f"Must be >= {int(spec.min_val)}")
+        if spec.max_val is not None and int_val > int(spec.max_val):
+            raise ValueError(f"Must be <= {int(spec.max_val)}")
+        return str(int_val)
+    if spec.min_val is not None and num < spec.min_val:
+        raise ValueError(f"Must be >= {spec.min_val}")
+    if spec.max_val is not None and num > spec.max_val:
+        raise ValueError(f"Must be <= {spec.max_val}")
+    return f"{num:g}" if "." not in cleaned else cleaned
+
+
+class ScoringPolicy(_FrozenModel):
+    """Runtime scoring and review thresholds loaded from system_config."""
+
+    low_confidence_threshold: float = 0.65
+    borderline_min_stars: int = 10_000
+    borderline_min_score: float = 3.80
+    borderline_margin: float = 0.10
+    star_log_slope: float = 0.72
+    star_weight: float = 0.60
+    non_code_single_template_bonus: float = 1.20
+    non_code_manifest_penalty: float = 0.50
+    no_release_activity_base: float = 4.00
+
+    @classmethod
+    def from_config(cls, config_map: Mapping[str, str]) -> "ScoringPolicy":
+        """Build a ScoringPolicy safely from system_config, clamping invalid values."""
+
+        def _num(key: str, default: float) -> float:
+            spec = SYSTEM_CONFIG_SPEC_MAP[key]
+            raw = config_map.get(key, spec.default)
+            try:
+                val = float(str(raw).strip())
+            except ValueError:
+                return default
+            if spec.min_val is not None:
+                val = max(spec.min_val, val)
+            if spec.max_val is not None:
+                val = min(spec.max_val, val)
+            return val
+
+        return cls(
+            low_confidence_threshold=_num("review.low_confidence_threshold", 0.65),
+            borderline_min_stars=int(_num("review.borderline_min_stars", 10_000)),
+            borderline_min_score=_num("review.borderline_min_score", 3.80),
+            borderline_margin=_num("review.borderline_margin", 0.10),
+            star_log_slope=_num("score.trend.star_log_slope", 0.72),
+            star_weight=_num("score.trend.star_weight", 0.60),
+            non_code_single_template_bonus=_num(
+                "score.quality.non_code_single_template_bonus", 1.20
+            ),
+            non_code_manifest_penalty=_num("score.lightness.non_code_manifest_penalty", 0.50),
+            no_release_activity_base=_num("score.maintenance.no_release_activity_base", 4.00),
+        )
 
 DEFAULT_SEED_KEYWORDS: tuple[str, ...] = (
     "ai",
@@ -200,10 +459,6 @@ def derive_taxonomy_l1(taxonomy_l2: str) -> TaxonomyL1:
     if taxonomy_l2 not in TAXONOMY_L2_TO_L1:
         raise ValueError(f"Unknown canonical taxonomy_l2 code: {taxonomy_l2!r}")
     return TAXONOMY_L2_TO_L1[taxonomy_l2]
-
-
-class _FrozenModel(BaseModel):
-    model_config = ConfigDict(frozen=True)
 
 
 class RepoCandidate(_FrozenModel):
