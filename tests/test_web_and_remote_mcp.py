@@ -1159,3 +1159,28 @@ async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_p
         audit_page = await client.get("/audit", headers=headers)
         assert audit_page.status_code == 200
         assert "table-wrap" in audit_page.text
+
+        # 4. Detail page renders skill_audit compatibility & security card when present
+        db.upsert_part(
+            PartRecord(
+                repo_id="o/skill-card",
+                url="https://github.com/o/skill-card",
+                status="ANALYZED",
+                component_type="Prompt_Skill",
+                skill_audit={
+                    "is_skill_repo": True,
+                    "skill_md_path": "skills/demo/SKILL.md",
+                    "compatible_harnesses": ["claude-code", "codex"],
+                    "harness_warnings": ["SKILL.md description is 1100 chars (> 1024 limit)"],
+                    "security_warnings": ["Potential hardcoded secret detected (GitHub PAT)"],
+                    "has_high_risk_security": True,
+                    "quality_score": 65,
+                },
+            )
+        )
+        skill_detail = await client.get("/parts/o/skill-card", headers=headers)
+        assert skill_detail.status_code == 200
+        assert "스킬 호환 · 보안 정적 진단" in skill_detail.text
+        assert "65 / 100" in skill_detail.text
+        assert "claude-code" in skill_detail.text
+        assert "Potential hardcoded secret detected" in skill_detail.text

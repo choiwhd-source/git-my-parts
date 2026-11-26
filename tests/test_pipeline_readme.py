@@ -94,3 +94,40 @@ async def test_fetch_github_bundle_raises_rate_limit_error_on_403(
     monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
     with pytest.raises(GitHubRateLimitError):
         await pipeline._fetch_github_bundle("NousResearch/hermes-agent")
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_bundle_fetches_primary_skill_md_from_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = CatalogDB(tmp_path / "pipe_skill.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    def handler_skill(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/repos/o/skill-repo"):
+            return httpx.Response(200, json={"default_branch": "main", "stargazers_count": 1500})
+        if "/git/trees/" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "sha": "sha1",
+                    "tree": [{"type": "blob", "path": "skills/demo/SKILL.md", "size": 120}],
+                },
+            )
+        if url.endswith("/repos/o/skill-repo/readme"):
+            return httpx.Response(200, text="# Skill Repo\nREADME content")
+        if url.endswith("/main/skills/demo/SKILL.md"):
+            return httpx.Response(200, text="---\nname: demo\ndescription: demo skill\n---\n")
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def mock_client_factory(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler_skill)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
+    bundle = await pipeline._fetch_github_bundle("o/skill-repo")
+    assert "name: demo" in bundle["skill_md_text"]

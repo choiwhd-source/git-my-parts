@@ -80,6 +80,7 @@
   - `problem_solved`: 어떤 개발/기획 문제를 해결할 때 쓰면 좋은지 구체적 유즈케이스 2~3줄 요약
   - `key_features`: 하이브리드 검색(FTS5)에 걸릴 한/영 핵심 기능 키워드 4~6개
 - **429 비상 폴백 (Zero-Token Fallback):** 만약 대량 초기 시드 적재 등으로 인해 당일 `Flash-Lite` 할당량까지 모두 소진된 경우에만, Python이 `GitHub description + topics + 정제된 README 첫 번째 본문 문단(300자)`을 결합해 임시 요약(`is_provisional = True`)으로 저장하고 익일 Self-Healing 시점에 한국어 요약으로 업그레이드한다.
+- **비정상 JSON 방어 & 전체 요약 시간 예산 상한:** `parse_json_object()` 공용 헬퍼로 빈 응답, 마크다운 코드펜스(```` ```json ````), 1원소 JSON 배열(`[ {...} ]`)을 안전하게 언래핑·검증하고 파싱/타입 오류 시 다음 모델로 폴백한다. 또한 모델별 `20.0s` 타임아웃과 별도로 **전체 요약 시간 예산 상한(`SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0`)**을 적용해 다중 모델 누적 지연(`> 80s`)을 차단하며, 잔여 예산 `<= 1.0s` 시 즉시 0토큰 폴백 요약으로 강등한다.
 
 ---
 
@@ -89,8 +90,8 @@
 
 ### 4.1 4단계 폴백 체인 (Fallback Chain)
 - **Tier 1 (메인):** `gemini-decision-1` (판단·채점·파일선택) + `gemini-flash-lite` (통과본 3줄 요약)
-- **Tier 2 (Decision 1 `429` 한도 초과 시):** `gemini-flash-lite`의 Structured Output(JSON)으로 판단·채점·요약을 1회 호출로 통합 대체 → DB에 **`is_provisional = True`** 기록.
-- **Tier 3 (Flash-Lite까지 `429` 초과 시):** `gemini-flash` (또는 무료 할당량이 남은 타 Gemini 모델)로 동일 처리 → **`is_provisional = True`** 기록.
+- **Tier 2 (Decision 1 `429`/`503` 초과 시):** `Flash-Lite` 계열(`gemini-3.5-flash-lite` → `3.1-flash-lite`, `flash-lite` 할당량 1,500)의 Structured Output(JSON)으로 판단·채점·요약을 통합 대체 → DB에 **`is_provisional = True`** 기록.
+- **Tier 3 (Flash-Lite까지 소진 시):** `Flash` 계열(`gemini-3.8-flash` → `3.7` → `3.6` → `3.5-flash`, `flash` 할당량 500)로 동일 처리 → **`is_provisional = True`** 기록. (`FallbackJsonScorer`는 `parse_json_object()`로 비정상 JSON/리스트를 방어하며 `ServerError`/`429`/파싱 오류 시 다음 후보 모델로 자동 폴백한다.)
 - **Tier 4 (모든 Google AI Studio 일일 할당량 소진 시):**
   - 에러로 종료하지 않고, 남은 레포를 DB에 `status = 'PENDING'` 상태로 보존.
   - **익일 할당량 리셋 시각(UTC 00:00 / KST 09:00 이후)** 스케줄러가 `P0 → P1 → P2` 순으로 자동 재개.
@@ -98,7 +99,7 @@
 ### 4.2 우선순위 큐 및 자가 복구(Self-Healing)
 - **P0 예약제:** 일일 `Decision 1` 가용 호출량의 **20%는 P0(수동 URL 입력)** 전용으로 남겨두고, P1/P2 배치 작업은 80% 도달 시 익일로 이월.
 - **신뢰도 폴백:** `Decision 1`의 `confidence < 0.65`인 애매한 레포는 `needs_review = True` 플래그를 달아 추후 검토 대상으로 분리.
-- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다.
+- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다.
 
 ---
 

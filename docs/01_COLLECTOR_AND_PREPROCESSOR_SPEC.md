@@ -164,6 +164,14 @@ Stage 3a에서 `component_type`이 확정된 직후, `scorer/fact_scorer.py`가 
 
 ---
 
+#### (3) Stage 2a 스킬 호환성·보안 위생 0토큰 정적 진단 (`SkillEvaluator` Tier 1 영감)
+- `SKILL.md`, `.claude-plugin/`, `.claude/skills/`, `.agents/skills/`, `.cursor/rules/`, `.cursorrules` 등이 감지된 스킬/룰셋 레포에 대해 외부 의존성 없이 0토큰으로 `skill_audit`을 산출한다.
+  1. **Harness 호환성 체크:** `SKILL.md` YAML frontmatter(`name`, `description`) 파싱, `description` 1,024자 상한 검증, 표준 스캔 경로 기준 호환 에이전트(`claude-code`, `codex`, `opencode`, `cursor`, `antigravity`) 및 `.agents/skills` 미스캔 주의 경고 생성.
+  2. **프롬프트 보안 위생 체크 (최대 32KB 상한 스캔):** 숨겨진 Unicode/BiDi 제어 문자(프롬프트 인젝션), 플레이스홀더를 제외한 실제 시크릿 패턴(`sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`), 원격 쉘 파이프 실행(`curl ... | sh` / `wget ... | sh`) 탐지.
+  3. **고위험 보안 경고 시 검토 플래그:** 숨겨진 Unicode/BiDi 또는 실제 시크릿이 감지되면 `needs_review = True`를 자동 활성화해 IDE 조립 전 사람 확인을 보장한다.
+
+---
+
 ## 4. 전처리 모듈화 및 성능 평가(Benchmark) 규격
 
 전처리 로직(`collector/preprocessor.py`)은 I/O가 없는 독립 순수 함수 단위로 모듈화하여 알고리즘 변경 시 회귀와 성능을 즉시 계측한다.

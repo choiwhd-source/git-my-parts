@@ -310,3 +310,20 @@ def test_db_indexes_pagination_added_sort_and_single_pass_stats(tmp_path: Path) 
 
     asc_all = db.list_parts(include_excluded=False, sort_by="added_asc", limit=10, offset=0)
     assert [p.repo_id for p in asc_all] == ["o/alpha", "o/beta", "o/gamma", "o/delta"]
+
+    # skill_audit JSON round-trip
+    audit_payload = {
+        "is_skill_repo": True,
+        "skill_md_path": "skills/demo/SKILL.md",
+        "compatible_harnesses": ["claude-code", "codex"],
+        "harness_warnings": [],
+        "security_warnings": [],
+        "has_high_risk_security": False,
+        "quality_score": 100,
+    }
+    db.upsert_part(
+        _make_part(repo_id="o/skill-audit").model_copy(update={"skill_audit": audit_payload})
+    )
+    loaded_audit = db.get_part("o/skill-audit")
+    assert loaded_audit is not None
+    assert loaded_audit.skill_audit == audit_payload

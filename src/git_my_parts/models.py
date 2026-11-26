@@ -1,6 +1,6 @@
 """Immutable domain models, canonical taxonomy mappings, and rubric profiles."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -291,6 +291,7 @@ class PartRecord(_FrozenModel):
     analyzed_by: str = ""
     is_provisional: bool = False
     needs_review: bool = False
+    skill_audit: dict[str, Any] | None = None
     retry_count: int = Field(default=0, ge=0)
     next_retry_at: str | None = None
     error_message: str = ""

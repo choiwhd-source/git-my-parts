@@ -89,6 +89,10 @@ class CatalogDB:
                 conn.execute(
                     "ALTER TABLE parts_catalog ADD COLUMN adoption_status TEXT DEFAULT NULL"
                 )
+            if "skill_audit_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE parts_catalog ADD COLUMN skill_audit_json TEXT DEFAULT ''"
+                )
         with self.write_tx() as conn:
             for key, value in DEFAULT_SYSTEM_CONFIG.items():
                 conn.execute(
@@ -122,6 +126,9 @@ class CatalogDB:
         sm = record.static_metrics
         sc = record.scores
         key_features_json = json.dumps(record.key_features, ensure_ascii=False)
+        skill_audit_json = (
+            json.dumps(record.skill_audit, ensure_ascii=False) if record.skill_audit else ""
+        )
         with self.write_tx() as conn:
             conn.execute(
                 """
@@ -137,7 +144,7 @@ class CatalogDB:
                     problem_solved, key_features_json, embedding_blob, primary_repo_id,
                     drop_stage, drop_reason, use_count, last_used_at,
                     user_rating, adoption_status, analyzed_by,
-                    is_provisional, needs_review, retry_count, next_retry_at,
+                    is_provisional, needs_review, skill_audit_json, retry_count, next_retry_at,
                     error_message, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
@@ -151,7 +158,7 @@ class CatalogDB:
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
                     ?, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT(repo_id) DO UPDATE SET
@@ -200,6 +207,7 @@ class CatalogDB:
                     analyzed_by = excluded.analyzed_by,
                     is_provisional = excluded.is_provisional,
                     needs_review = excluded.needs_review,
+                    skill_audit_json = excluded.skill_audit_json,
                     retry_count = excluded.retry_count,
                     next_retry_at = excluded.next_retry_at,
                     error_message = excluded.error_message,
@@ -252,6 +260,7 @@ class CatalogDB:
                     record.analyzed_by,
                     int(record.is_provisional),
                     int(record.needs_review),
+                    skill_audit_json,
                     record.retry_count,
                     record.next_retry_at,
                     record.error_message,
@@ -932,6 +941,11 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
         analyzed_by=row["analyzed_by"],
         is_provisional=bool(row["is_provisional"]),
         needs_review=bool(row["needs_review"]),
+        skill_audit=(
+            json.loads(row["skill_audit_json"])
+            if "skill_audit_json" in row.keys() and row["skill_audit_json"]
+            else None
+        ),
         retry_count=row["retry_count"],
         next_retry_at=row["next_retry_at"],
         error_message=row["error_message"],

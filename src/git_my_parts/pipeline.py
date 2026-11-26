@@ -19,6 +19,10 @@ from git_my_parts.collector.preprocessor import (
     TreeEntry,
     preprocess_repository,
 )
+from git_my_parts.collector.skill_evaluator import (
+    evaluate_skill_static,
+    pick_primary_skill_md_path,
+)
 from git_my_parts.collector.trending import (
     GitHubRateLimitError,
     compute_rate_limit_wait_seconds,
@@ -193,6 +197,15 @@ class RepoPipeline:
                         manifest_content = m_resp.text
                         break
 
+            skill_md_text = ""
+            skill_md_path = pick_primary_skill_md_path([e.path for e in entries])
+            if skill_md_path:
+                s_resp = await client.get(
+                    f"https://raw.githubusercontent.com/{repo_id}/{branch}/{skill_md_path}"
+                )
+                if s_resp.status_code == 200:
+                    skill_md_text = s_resp.text
+
         return {
             "meta": meta,
             "branch": branch,
@@ -201,6 +214,7 @@ class RepoPipeline:
             "readme_text": readme_text,
             "manifest_name": manifest_name,
             "manifest_content": manifest_content,
+            "skill_md_text": skill_md_text,
         }
 
     @staticmethod
@@ -384,6 +398,17 @@ class RepoPipeline:
                 if vec is not None:
                     embedding_blob = vector_to_blob(vec)
 
+            skill_audit_report = evaluate_skill_static(
+                [e.path for e in bundle["entries"]],
+                bundle["readme_text"],
+                str(bundle.get("skill_md_text") or ""),
+            )
+            skill_audit_dict = (
+                skill_audit_report.model_dump()
+                if (skill_audit_report.is_skill_repo or skill_audit_report.security_warnings)
+                else None
+            )
+
             record = PartRecord(
                 repo_id=repo_id,
                 url=url,
@@ -412,7 +437,8 @@ class RepoPipeline:
                 drop_reason=outcome.drop_reason,
                 analyzed_by=outcome.analyzed_by,
                 is_provisional=outcome.is_provisional,
-                needs_review=outcome.needs_review,
+                needs_review=outcome.needs_review or skill_audit_report.has_high_risk_security,
+                skill_audit=skill_audit_dict,
             )
             self.db.upsert_part(record)
             if record.status == "ANALYZED" and record.embedding_blob is not None:

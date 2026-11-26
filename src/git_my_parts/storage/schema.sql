@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     analyzed_by TEXT DEFAULT '',
     is_provisional INTEGER DEFAULT 0,
     needs_review INTEGER DEFAULT 0,
+    skill_audit_json TEXT DEFAULT '',
     retry_count INTEGER DEFAULT 0,
     next_retry_at TIMESTAMP DEFAULT NULL,
     error_message TEXT DEFAULT '',

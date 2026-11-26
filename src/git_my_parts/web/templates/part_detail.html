@@ -144,6 +144,39 @@
   </table>
   </div>
 
+  {% if part.skill_audit %}
+  <div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:14px;background:rgba(15,23,42,0.45);font-size:0.85rem;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <strong>스킬 호환 · 보안 정적 진단 (0토큰)</strong>
+      <span>정적 품질 점수: <strong>{{ part.skill_audit.quality_score }} / 100</strong></span>
+    </div>
+    {% if part.skill_audit.compatible_harnesses %}
+    <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+      <span style="color:var(--muted);">호환 하네스:</span>
+      {% for h in part.skill_audit.compatible_harnesses %}
+      <span class="src-tag manual" style="margin-left:0;">{{ h }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if part.skill_audit.security_warnings %}
+    <ul style="margin:6px 0 0 18px;color:var(--bad);">
+      {% for w in part.skill_audit.security_warnings %}
+      <li>{{ w }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div style="margin-top:6px;color:var(--ok);">보안 위생 통과 (숨겨진 Unicode · 시크릿 · 원격 파이프 실행 미탐지)</div>
+    {% endif %}
+    {% if part.skill_audit.harness_warnings %}
+    <ul style="margin:6px 0 0 18px;color:var(--warn);">
+      {% for w in part.skill_audit.harness_warnings %}
+      <li>{{ w }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <form method="post" action="/parts/{{ part.repo_id }}">
     <div class="field">
       <label>상태 (status)</label>
