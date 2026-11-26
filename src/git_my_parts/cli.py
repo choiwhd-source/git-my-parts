@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Re-embed all ANALYZED parts with gemini-embedding-2",
     )
+    heal_parser.add_argument(
+        "--repair-summaries",
+        action="store_true",
+        help="Zero-token repair of list-string problem_solved summaries in SQLite & FTS5",
+    )
 
     serve_parser = subparsers.add_parser(
         "serve",
@@ -194,12 +199,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             github_token=settings.github_token,
         )
         worker = SelfHealingWorker(db=db, pipeline=pipeline)
+        repaired = db.repair_list_string_summaries() if args.repair_summaries else 0
         pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
         heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
         reembedded = asyncio.run(pipeline.reembed_all_analyzed()) if args.reembed_all else 0
         print(
             json.dumps(
                 {
+                    "repaired_summaries": repaired,
                     "pending": pending_stats.model_dump(),
                     "provisional_upgrade": heal_stats.model_dump(),
                     "reembedded": reembedded,

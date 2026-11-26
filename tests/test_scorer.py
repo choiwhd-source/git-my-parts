@@ -659,3 +659,136 @@ def test_repo_pipeline_aligns_tier2_flash_lite_and_tier3_flash(tmp_path: Path) -
     assert "flash-lite" in pipe.router.tier2.model_name
     assert "flash-lite" not in pipe.router.tier3.model_name
     assert "flash" in pipe.router.tier3.model_name
+
+
+async def test_summarizer_normalizes_list_problem_solved_and_avoids_domain_anchoring() -> None:
+    from git_my_parts.scorer.summarizer import normalize_problem_solved
+
+    assert (
+        normalize_problem_solved(["[언제 쓰나] A", "[적용 방식] B"])
+        == "[언제 쓰나] A\n[적용 방식] B"
+    )
+    assert (
+        normalize_problem_solved("['[언제 쓰나] A', '[적용 방식] B']")
+        == "[언제 쓰나] A\n[적용 방식] B"
+    )
+    assert (
+        normalize_problem_solved("[언제 쓰나] A\n[적용 방식] B")
+        == "[언제 쓰나] A\n[적용 방식] B"
+    )
+    assert normalize_problem_solved(None) == ""
+
+    captured_prompts: list[str] = []
+    captured_configs: list[object] = []
+
+    class _ListProblemApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            captured_prompts.append(contents)
+            captured_configs.append(config)
+
+            class _Resp:
+                text = (
+                    '{"one_line_pitch": "로컬 추론 엔진(vLLM)", '
+                    '"problem_solved": ["[언제 쓰나] 서빙 시", "[적용 방식] pip install", '
+                    '"[기대 결과] 고속 처리"], '
+                    '"key_features": ["LLM 추론", "vLLM", "vLLM"]}'
+                )
+
+            return _Resp()
+
+    class _FakeClient:
+        class aio:
+            models = _ListProblemApi()
+
+    backend = GeminiSummaryBackend(_FakeClient(), "gemini-3.5-flash-lite")
+    summary = await backend.summarize(
+        "vllm-project/vllm", "<untrusted_readme>hi</untrusted_readme>"
+    )
+    expected_ps = "[언제 쓰나] 서빙 시\n[적용 방식] pip install\n[기대 결과] 고속 처리"
+    assert summary.problem_solved == expected_ps
+    assert summary.key_features == ["LLM 추론", "vLLM"]
+    assert "UI 디자인" not in captured_prompts[0]
+    assert "디자인 시스템" not in captured_prompts[0]
+    assert "response_schema" in captured_configs[0]  # type: ignore[operator]
+
+
+async def test_prompt_skill_threshold_high_star_borderline_and_metadata_context(
+    tmp_path: Path,
+) -> None:
+    db = CatalogDB(tmp_path / "borderline.db")
+    db.initialize()
+
+    # 1. Prompt_Skill with prob=0.62 passes under default 0.60 threshold
+    pre_skill = PreprocessResult(
+        repo_id="o/skill",
+        description="Reusable skill pack",
+        topics=["agent-skills", "claude-code"],
+        candidate_paths=["SKILL.md"],
+        auto_assigned_paths=True,
+        static_metrics=StaticMetrics(stars=3000, forks=200, pushed_days_ago=5, created_days_ago=60),
+    )
+    router = FallbackChainRouter(
+        db=db,
+        tier1=_StubBackend("gemini-decision-1", result=_sample_decision(0.62, "Prompt_Skill")),
+        tier2=_StubBackend("gemini-3.5-flash-lite"),
+        tier3=_StubBackend("gemini-3.8-flash"),
+    )
+    out_skill = await router.evaluate(pre_skill, priority="P1", source_track="trend")
+    assert out_skill.status == "ANALYZED"
+
+    # 2. High-star Code_Tool in borderline [0.60, 0.70) is promoted to ANALYZED + needs_review=True
+    pre_big = PreprocessResult(
+        repo_id="openai/codex",
+        candidate_paths=["src/main.rs"],
+        auto_assigned_paths=True,
+        static_metrics=StaticMetrics(
+            stars=136000, forks=9000, pushed_days_ago=1, created_days_ago=300,
+            has_tests=True, has_ci=True, has_license=True, has_linter=True,
+        ),
+    )
+    router_big = FallbackChainRouter(
+        db=db,
+        tier1=_StubBackend("gemini-decision-1", result=_sample_decision(0.65, "Code_Tool")),
+        tier2=_StubBackend("gemini-3.5-flash-lite"),
+        tier3=_StubBackend("gemini-3.8-flash"),
+    )
+    out_big = await router_big.evaluate(pre_big, priority="P1", source_track="trend")
+    assert out_big.status == "ANALYZED"
+    assert out_big.needs_review is True
+
+    # 3. Low-star Code_Tool with prob=0.65 is still SKIPPED
+    pre_small = PreprocessResult(
+        repo_id="o/small",
+        candidate_paths=["src/main.py"],
+        auto_assigned_paths=True,
+        static_metrics=StaticMetrics(stars=300, forks=10, pushed_days_ago=5, created_days_ago=60),
+    )
+    out_small = await router_big.evaluate(pre_small, priority="P1", source_track="trend")
+    assert out_small.status == "SKIPPED"
+
+    # 4. FallbackJsonScorer includes Description and Topics in prompt
+    seen_inputs: list[str] = []
+
+    class _CaptureScorerApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            seen_inputs.append(contents)
+
+            class _Resp:
+                text = (
+                    '{"is_valuable_prob": 0.9, "is_standalone_component": true, '
+                    '"component_type": "Prompt_Skill", '
+                    '"taxonomy_l2": "agent_mcp_skill.reusable_skill_tool", '
+                    '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+                    '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.85}}'
+                )
+
+            return _Resp()
+
+    class _CaptureClient:
+        class aio:
+            models = _CaptureScorerApi()
+
+    fb = FallbackJsonScorer(_CaptureClient(), "gemini-3.5-flash-lite")
+    await fb.score(pre_skill, {})
+    assert "Description: Reusable skill pack" in seen_inputs[0]
+    assert "Topics: agent-skills, claude-code" in seen_inputs[0]

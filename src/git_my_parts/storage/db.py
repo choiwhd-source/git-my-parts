@@ -18,6 +18,7 @@ from git_my_parts.models import (
     RubricScores,
     StaticMetrics,
 )
+from git_my_parts.scorer.summarizer import normalize_problem_solved
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -585,6 +586,31 @@ class CatalogDB:
             conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (repo_id,))
             cur = conn.execute("DELETE FROM parts_catalog WHERE repo_id = ?", (repo_id,))
             return cur.rowcount > 0
+
+    def repair_list_string_summaries(self) -> int:
+        """Convert legacy Python list-repr problem_solved strings into newline text (0 tokens)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT repo_id, status, problem_solved FROM parts_catalog "
+                "WHERE problem_solved LIKE '[%'"
+            ).fetchall()
+        repaired = 0
+        with self.write_tx() as conn:
+            for row in rows:
+                orig = str(row["problem_solved"] or "")
+                fixed = normalize_problem_solved(orig)
+                if fixed != orig:
+                    conn.execute(
+                        "UPDATE parts_catalog SET problem_solved = ? WHERE repo_id = ?",
+                        (fixed, row["repo_id"]),
+                    )
+                    if row["status"] == "ANALYZED":
+                        conn.execute(
+                            "UPDATE parts_fts SET problem_solved = ? WHERE repo_id = ?",
+                            (fixed, row["repo_id"]),
+                        )
+                    repaired += 1
+        return repaired
 
     def get_catalog_stats(self) -> dict[str, int]:
         """Return aggregate counts by status and review flags in a single pass."""

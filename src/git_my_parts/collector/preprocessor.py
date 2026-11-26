@@ -242,6 +242,8 @@ class PreprocessResult(_FrozenModel):
     """Complete Stage 2a preprocessing output for a repository candidate."""
 
     repo_id: str
+    description: str = ""
+    topics: list[str] = Field(default_factory=list)
     dropped: bool = False
     drop_reason: str = ""
     is_pure_awesome: bool = False
@@ -559,6 +561,8 @@ def preprocess_repository(
     created_days_ago: int = 0,
     open_issues_count: int = 0,
     has_releases: bool = False,
+    description: str = "",
+    topics: Sequence[str] = (),
 ) -> PreprocessResult:
     """Run the complete zero-token Stage 2a preprocessing pipeline."""
     _ = is_template  # Explicitly preserved: template repos are valid parts.
@@ -652,6 +656,8 @@ def preprocess_repository(
     sandboxed = f"<untrusted_readme>\n{cleaned_readme}\n</untrusted_readme>"
     return PreprocessResult(
         repo_id=repo_id,
+        description=description.strip(),
+        topics=[str(t).strip() for t in topics if str(t).strip()],
         dropped=False,
         is_pure_awesome=awesome.is_pure_awesome,
         external_repo_urls=awesome.external_repo_urls,

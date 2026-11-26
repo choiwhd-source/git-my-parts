@@ -327,3 +327,33 @@ def test_db_indexes_pagination_added_sort_and_single_pass_stats(tmp_path: Path) 
     loaded_audit = db.get_part("o/skill-audit")
     assert loaded_audit is not None
     assert loaded_audit.skill_audit == audit_payload
+
+
+def test_repair_list_string_summaries_updates_catalog_and_fts_idempotently(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "repair.db")
+    db.initialize()
+    db.upsert_part(
+        _make_part(repo_id="o/broken-sum", status="ANALYZED").model_copy(
+            update={"problem_solved": "['[언제 쓰나] 테스트 시', '[적용 방식] pip install']"}
+        )
+    )
+    db.upsert_part(
+        _make_part(repo_id="o/clean-sum", status="ANALYZED").model_copy(
+            update={"problem_solved": "[언제 쓰나] 정상 요약"}
+        )
+    )
+
+    repaired = db.repair_list_string_summaries()
+    assert repaired == 1
+    fixed = db.get_part("o/broken-sum")
+    assert fixed is not None
+    assert fixed.problem_solved == "[언제 쓰나] 테스트 시\n[적용 방식] pip install"
+    with db.connect() as conn:
+        fts_row = conn.execute(
+            "SELECT problem_solved FROM parts_fts WHERE repo_id = ?",
+            ("o/broken-sum",),
+        ).fetchone()
+    assert fts_row is not None
+    assert fts_row[0] == "[언제 쓰나] 테스트 시\n[적용 방식] pip install"
+    # Idempotent on second run
+    assert db.repair_list_string_summaries() == 0

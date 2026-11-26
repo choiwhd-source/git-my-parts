@@ -33,6 +33,9 @@ DEFAULT_DAILY_LIMITS: dict[ModelTier, int] = {
 }
 P0_RESERVE_RATIO = 0.20
 LOW_CONFIDENCE_THRESHOLD = 0.65
+HIGH_STAR_BORDERLINE_MIN_STARS = 10_000
+HIGH_STAR_BORDERLINE_MIN_SCORE = 3.8
+HIGH_STAR_BORDERLINE_MARGIN = 0.10
 
 
 class FallbackOutcome(BaseModel):
@@ -142,15 +145,26 @@ class FallbackChainRouter:
         status: PartStatus = "ANALYZED"
         drop_stage: DropStage | None = None
         drop_reason = ""
+        borderline_promoted = False
         if source_track != "manual" and decision.is_valuable_prob < threshold:
-            status = "SKIPPED"
-            drop_stage = "STAGE_3_DECISION"
-            drop_reason = f"is_valuable_prob({decision.is_valuable_prob:.2f}) < {threshold:.2f}"
+            is_high_star_borderline = (
+                decision.is_valuable_prob >= (threshold - HIGH_STAR_BORDERLINE_MARGIN)
+                and preprocessed.static_metrics.stars >= HIGH_STAR_BORDERLINE_MIN_STARS
+                and blended.total_score >= HIGH_STAR_BORDERLINE_MIN_SCORE
+            )
+            if is_high_star_borderline:
+                borderline_promoted = True
+            else:
+                status = "SKIPPED"
+                drop_stage = "STAGE_3_DECISION"
+                drop_reason = (
+                    f"is_valuable_prob({decision.is_valuable_prob:.2f}) < {threshold:.2f}"
+                )
 
         return FallbackOutcome(
             status=status,
             is_provisional=is_provisional,
-            needs_review=blended.confidence < LOW_CONFIDENCE_THRESHOLD,
+            needs_review=(blended.confidence < LOW_CONFIDENCE_THRESHOLD) or borderline_promoted,
             analyzed_by=used_model,
             drop_stage=drop_stage,
             drop_reason=drop_reason,

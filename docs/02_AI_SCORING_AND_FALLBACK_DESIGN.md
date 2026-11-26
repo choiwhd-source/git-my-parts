@@ -75,10 +75,10 @@
 - **왜 모든 통과 레포에 Flash-Lite 요약을 생성하는가? (검색 Recall 보장):**
   - 원본 GitHub `description`과 README 첫 문단은 95%가 영어이며 추상적인 홍보 문구인 경우가 많다. 이를 그대로 임베딩하면 사용자가 IDE에서 한국어 자연어(예: *"기획서 PRD 쪼개주는 워크플로우"*, *"GPU 없는 PDF 표 파서"*)로 검색할 때 의미 유사도와 키워드 매칭이 크게 떨어진다.
   - 따라서 통과한 모든 알짜 부품에 대해 `Gemini Flash-Lite`를 호출하여 **한국어 핵심 설명과 한/영 기술 키워드가 모두 포함된 구조화 요약**을 생성한다.
-- **출력 포맷 (JSON, 최대 200토큰 제한):**
-  - `one_line_pitch`: 한국어 한 줄 핵심 정의 (핵심 영문 기술명 병기)
-  - `problem_solved`: 어떤 개발/기획 문제를 해결할 때 쓰면 좋은지 구체적 유즈케이스 2~3줄 요약
-  - `key_features`: 하이브리드 검색(FTS5)에 걸릴 한/영 핵심 기능 키워드 4~6개
+- **출력 포맷 (JSON, `response_schema` 강제, 최대 1,024토큰):**
+  - `one_line_pitch` (`STRING`): 핵심 영문 기술명을 괄호 등으로 자연스럽게 병기한 한국어 한 줄 정의 (`+` 기호 구분자 금지)
+  - `problem_solved` (`STRING`): `[언제 쓰나]`, `[적용 방식]`, `[기대 결과]` 3줄을 `\n`으로 결합한 단일 문자열 (`normalize_problem_solved()`로 리스트/문자열 표현 방어)
+  - `key_features` (`ARRAY<STRING>`): 특정 도메인 예시 복붙(Few-shot Anchoring)을 방지하기 위해 예시 키워드 없이 실제 README·기능에서 추출한 한/영 키워드 6~8개
 - **429 비상 폴백 (Zero-Token Fallback):** 만약 대량 초기 시드 적재 등으로 인해 당일 `Flash-Lite` 할당량까지 모두 소진된 경우에만, Python이 `GitHub description + topics + 정제된 README 첫 번째 본문 문단(300자)`을 결합해 임시 요약(`is_provisional = True`)으로 저장하고 익일 Self-Healing 시점에 한국어 요약으로 업그레이드한다.
 - **비정상 JSON 방어 & 전체 요약 시간 예산 상한:** `parse_json_object()` 공용 헬퍼로 빈 응답, 마크다운 코드펜스(```` ```json ````), 1원소 JSON 배열(`[ {...} ]`)을 안전하게 언래핑·검증하고 파싱/타입 오류 시 다음 모델로 폴백한다. 또한 모델별 `20.0s` 타임아웃과 별도로 **전체 요약 시간 예산 상한(`SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0`)**을 적용해 다중 모델 누적 지연(`> 80s`)을 차단하며, 잔여 예산 `<= 1.0s` 시 즉시 0토큰 폴백 요약으로 강등한다.
 
@@ -98,6 +98,7 @@
 
 ### 4.2 우선순위 큐 및 자가 복구(Self-Healing)
 - **P0 예약제:** 일일 `Decision 1` 가용 호출량의 **20%는 P0(수동 URL 입력)** 전용으로 남겨두고, P1/P2 배치 작업은 80% 도달 시 익일로 이월.
+- **유형별 임계치 및 고스타 경계선 승격:** `Prompt_Skill`과 `Planning_Spec_Workflow`는 `threshold = 0.60`을 적용하고, Stage 3a 입력에 GitHub `description`·`topics`를 포함한다. 또한 `threshold - 0.10 <= is_valuable_prob < threshold` 경계 구간이더라도 `stars >= 10,000` 및 `total_score >= 3.8`을 충족하는 고검증 레포는 `SKIPPED` 대신 `ANALYZED` + `needs_review = True`로 승격한다.
 - **신뢰도 폴백:** `Decision 1`의 `confidence < 0.65`인 애매한 레포는 `needs_review = True` 플래그를 달아 추후 검토 대상으로 분리.
 - **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다.
 

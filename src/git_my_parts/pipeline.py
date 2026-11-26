@@ -301,6 +301,8 @@ class RepoPipeline:
                 pushed_days_ago=max(0, (now - pushed_at).days),
                 created_days_ago=max(1, (now - created_at).days),
                 open_issues_count=int(meta.get("open_issues_count", 0)),
+                description=str(meta.get("description") or ""),
+                topics=[str(t) for t in meta.get("topics", [])],
             )
 
             if pre.dropped:

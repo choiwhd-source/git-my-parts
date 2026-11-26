@@ -148,6 +148,7 @@ RUBRIC_WEIGHT_PROFILES: dict[SortPreference, dict[str, float]] = {
 DEFAULT_SYSTEM_CONFIG: dict[str, str] = {
     "threshold.is_valuable.default": "0.70",
     "threshold.is_valuable.Planning_Spec_Workflow": "0.60",
+    "threshold.is_valuable.Prompt_Skill": "0.60",
     "gate.min_stars.default": "2000",
     "gate.min_stars.niche": "1000",
     "dedup.cosine_threshold": "0.90",

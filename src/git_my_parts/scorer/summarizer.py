@@ -1,5 +1,6 @@
 """Bilingual search summary generator with zero-token 429 fallback."""
 
+import ast
 import asyncio
 import json
 import logging
@@ -30,6 +31,33 @@ SUMMARY_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
 )
 
 logger = logging.getLogger("uvicorn.error")
+
+_SUMMARY_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "one_line_pitch": {"type": "STRING"},
+        "problem_solved": {"type": "STRING"},
+        "key_features": {"type": "ARRAY", "items": {"type": "STRING"}},
+    },
+    "required": ["one_line_pitch", "problem_solved", "key_features"],
+}
+
+
+def normalize_problem_solved(raw: Any) -> str:
+    """Normalize problem_solved from list or Python list-repr string into newline text."""
+    if raw is None:
+        return ""
+    if isinstance(raw, list):
+        return "\n".join(str(item).strip() for item in raw if str(item).strip())
+    text = str(raw).strip()
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            parsed = None
+        if isinstance(parsed, list):
+            return "\n".join(str(item).strip() for item in parsed if str(item).strip())
+    return text
 
 
 class PartSummary(BaseModel):
@@ -122,18 +150,18 @@ class GeminiSummaryBackend:
         paths_text = ", ".join(core_paths[:6]) if core_paths else "(none)"
         prompt = (
             "Summarize this GitHub repository for a developer parts catalog in JSON with keys:\n"
-            "1. one_line_pitch: One concise Korean sentence defining what it is + key English "
-            "domain/tech terms.\n"
-            "2. problem_solved: Concrete 3-line Korean guide (NO vague marketing phrases like "
-            "'생산성을 높여줍니다', '원활하게 연동', '레퍼런스가 부족한 문제'):\n"
+            "1. one_line_pitch: One concise Korean sentence defining what this repository does, "
+            "naturally integrating key English technical terms in parentheses when helpful "
+            "(do NOT use '+' separators).\n"
+            "2. problem_solved: A single multi-line Korean string separated by '\\n' "
+            "(MUST be a single string, NOT a JSON array), avoiding vague marketing phrases:\n"
             "   [언제 쓰나] Specific dev/design situation (1 sentence)\n"
-            "   [적용 방식] Either install/plugin command (for Skill/MCP/CLI/library) OR "
+            "   [적용 방식] Install/plugin command (for Skill/MCP/CLI/library) OR "
             "which core files to extract/copy (for code/PRD/spec templates) (1 sentence)\n"
-            "   [기대 결과] Input -> output automation outcome (1 sentence)\n"
-            "3. key_features: 6-8 search-intent domain keywords (MUST mix 3-4 Korean domain terms "
-            "like 'UI 디자인', '디자인 시스템', '프론트엔드', '컴포넌트 생성' AND 3-4 English "
-            "domain/tech terms like 'UI', 'design system', 'React', 'MCP'). "
-            "Do NOT just list internal folder/plugin names.\n\n"
+            "   [기대 결과] Concrete input -> output outcome (1 sentence)\n"
+            "3. key_features: 6-8 search-intent domain keywords derived STRICTLY from this "
+            "repository's actual domain and README (mix 3-4 Korean domain terms and 3-4 English "
+            "tech/domain terms). NEVER invent unrelated domains or copy generic examples.\n\n"
             f"Repository: {repo_id}\n"
             f"Component Type: {component_type or 'Unknown'}\n"
             f"Core Paths: {paths_text}\n"
@@ -163,6 +191,7 @@ class GeminiSummaryBackend:
                         contents=prompt,
                         config={
                             "response_mime_type": "application/json",
+                            "response_schema": _SUMMARY_RESPONSE_SCHEMA,
                             "max_output_tokens": SUMMARY_MAX_OUTPUT_TOKENS,
                         },
                     ),
@@ -171,15 +200,18 @@ class GeminiSummaryBackend:
                 self.model_name = candidate
                 data = parse_json_object(getattr(response, "text", None))
                 raw_features = data.get("key_features", [])
-                features = (
-                    [str(k) for k in raw_features][:8]
-                    if isinstance(raw_features, list)
-                    else []
-                )
+                dedup_features: list[str] = []
+                if isinstance(raw_features, list):
+                    seen_kw: set[str] = set()
+                    for item in raw_features:
+                        kw = str(item).strip()
+                        if kw and kw.lower() not in seen_kw:
+                            seen_kw.add(kw.lower())
+                            dedup_features.append(kw)
                 return PartSummary(
-                    one_line_pitch=str(data.get("one_line_pitch", "")),
-                    problem_solved=str(data.get("problem_solved", "")),
-                    key_features=features,
+                    one_line_pitch=str(data.get("one_line_pitch", "")).strip(),
+                    problem_solved=normalize_problem_solved(data.get("problem_solved", "")),
+                    key_features=dedup_features[:8],
                     is_provisional=False,
                 )
             except Exception as exc:

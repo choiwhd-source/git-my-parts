@@ -234,11 +234,14 @@ class GeminiDecisionScorer:
         questions: dict[str, dict[str, Any]],
     ) -> DecisionResult:
         """Invoke Decisions API v1beta and parse probabilities into DecisionResult."""
-        prompt_context = (
-            f"Repository: {preprocessed.repo_id}\n"
-            f"Dependency: {preprocessed.dependency.summary}\n"
-            f"{preprocessed.sandboxed_readme}"
-        )
+        meta_lines: list[str] = [f"Repository: {preprocessed.repo_id}"]
+        if preprocessed.description:
+            meta_lines.append(f"Description: {preprocessed.description}")
+        if preprocessed.topics:
+            meta_lines.append(f"Topics: {', '.join(preprocessed.topics[:12])}")
+        meta_lines.append(f"Dependency: {preprocessed.dependency.summary}")
+        meta_lines.append(preprocessed.sandboxed_readme)
+        prompt_context = "\n".join(meta_lines)
         try:
             response = await self.client.aio.decisions.create(
                 model=self.model_name,
@@ -282,6 +285,10 @@ class FallbackJsonScorer:
             '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.85}, '
             '"core_code_paths": [], "core_prompt_paths": [], "core_spec_paths": []}'
         )
+        desc_line = f"Description: {preprocessed.description}\n" if preprocessed.description else ""
+        topics_line = (
+            f"Topics: {', '.join(preprocessed.topics[:12])}\n" if preprocessed.topics else ""
+        )
         prompt = (
             "Evaluate this GitHub repository and return ONLY valid JSON matching:\n"
             f"{schema_hint}\n"
@@ -289,6 +296,7 @@ class FallbackJsonScorer:
             f"Allowed taxonomy_l2: {list(TAXONOMY_L2_CHOICES)}\n"
             f"Candidate paths: {preprocessed.candidate_paths[:80]}\n"
             f"Repository: {preprocessed.repo_id}\n"
+            f"{desc_line}{topics_line}"
             f"Dependency: {preprocessed.dependency.summary}\n"
             f"{preprocessed.sandboxed_readme}"
         )
