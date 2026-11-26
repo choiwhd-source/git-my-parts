@@ -1216,3 +1216,63 @@ async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_p
         )
         assert reset_cfg.status_code == 303
         assert db.get_config("score.trend.star_log_slope") == "0.72"
+
+
+@pytest.mark.asyncio
+async def test_web_settings_score_config_auto_rescores_analyzed_parts(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "auto_rescore.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/demo",
+            url="https://github.com/o/demo",
+            source_track="trend",
+            priority="P1",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=10_000, forks=1_000, dependency_weight=2),
+            scores=RubricScores(
+                quality=4.0,
+                performance=4.0,
+                trend=3.77,
+                compatibility=4.0,
+                maintenance=4.5,
+                lightness=4.0,
+                future_value=4.0,
+                total_score=4.04,
+            ),
+        )
+    )
+    before_part = db.get_part("o/demo")
+    assert before_part is not None
+
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        save_resp = await client.post(
+            "/settings/config",
+            headers=headers,
+            data={"config_key": "score.trend.star_log_slope", "config_value": "0.95"},
+            follow_redirects=True,
+        )
+        assert save_resp.status_code == 200
+        assert "점수 자동 반영" in save_resp.text
+        updated = db.get_part("o/demo")
+        assert updated is not None
+        assert updated.scores.trend > before_part.scores.trend
+        assert updated.updated_at == before_part.updated_at
+
+        reset_resp = await client.post(
+            "/settings/config/score.trend.star_log_slope/reset",
+            headers=headers,
+            follow_redirects=True,
+        )
+        assert reset_resp.status_code == 200
+        assert "점수 자동 반영" in reset_resp.text
+        restored = db.get_part("o/demo")
+        assert restored is not None
+        assert restored.scores.trend == pytest.approx(3.77, abs=0.01)

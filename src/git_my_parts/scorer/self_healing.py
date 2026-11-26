@@ -380,8 +380,7 @@ async def rescore_analyzed_facts(
                         UPDATE parts_catalog
                         SET score_trend = ?,
                             score_lightness = ?,
-                            total_score = ?,
-                            updated_at = CURRENT_TIMESTAMP
+                            total_score = ?
                         WHERE repo_id = ?
                         """,
                         (new_trend, new_lightness, new_total, repo_id),
@@ -502,8 +501,7 @@ async def rescore_analyzed_facts(
                         score_maintenance = ?,
                         score_trend = ?,
                         score_lightness = ?,
-                        total_score = ?,
-                        updated_at = CURRENT_TIMESTAMP
+                        total_score = ?
                     WHERE repo_id = ?
                     """,
                     (

@@ -37,7 +37,7 @@ from git_my_parts.models import (
     validate_config_value,
 )
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
-from git_my_parts.scorer.self_healing import SelfHealingWorker
+from git_my_parts.scorer.self_healing import SelfHealingWorker, rescore_analyzed_facts
 from git_my_parts.storage.db import CatalogDB
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
@@ -46,6 +46,19 @@ DEFAULT_MAX_CONCURRENT_ANALYSES = 3
 DEFAULT_ANALYZE_TIMEOUT_SECONDS = 90.0
 ALLOWED_PER_PAGE = (25, 50, 100)
 DEFAULT_PER_PAGE = 25
+AUTO_RESCORE_CONFIG_KEYS = frozenset(
+    {
+        "score.trend.star_log_slope",
+        "score.trend.star_weight",
+        "score.lightness.non_code_manifest_penalty",
+    }
+)
+DEFERRED_SCORE_CONFIG_KEYS = frozenset(
+    {
+        "score.maintenance.no_release_activity_base",
+        "score.quality.non_code_single_template_bonus",
+    }
+)
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -632,6 +645,14 @@ def create_web_app(
             status_code=303,
         )
 
+    async def _maybe_auto_rescore_notice(key: str) -> str:
+        if key in AUTO_RESCORE_CONFIG_KEYS:
+            stats = await rescore_analyzed_facts(db, refresh_github=False)
+            return f" · 기존 분석 {stats.updated}/{stats.checked}건 점수 자동 반영"
+        if key in DEFERRED_SCORE_CONFIG_KEYS:
+            return " · 신규 분석 또는 --rescore-facts --refresh-github 실행 시 반영"
+        return ""
+
     @app.post("/settings/config")
     async def update_config(
         config_key: str = Form(...),
@@ -644,7 +665,8 @@ def create_web_app(
             msg = quote(f"설정 오류 ({key}): {exc}")
             return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
         db.set_config(key, normalized, source="manual")
-        msg = quote(f"설정을 저장했습니다: {key} = {normalized}")
+        suffix = await _maybe_auto_rescore_notice(key)
+        msg = quote(f"설정을 저장했습니다: {key} = {normalized}{suffix}")
         return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
 
     @app.post("/settings/config/{config_key:path}/reset")
@@ -654,7 +676,8 @@ def create_web_app(
             msg = quote(f"알 수 없는 기본 설정 키입니다: {config_key}")
             return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
         db.set_config(spec.key, spec.default, source="seed")
-        msg = quote(f"기본값으로 복원했습니다: {spec.key} = {spec.default}")
+        suffix = await _maybe_auto_rescore_notice(spec.key)
+        msg = quote(f"기본값으로 복원했습니다: {spec.key} = {spec.default}{suffix}")
         return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
 
     @app.post("/settings/keywords")

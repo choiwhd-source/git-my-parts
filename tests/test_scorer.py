@@ -868,7 +868,9 @@ async def test_rescore_analyzed_facts_db_only_applies_policy_and_is_idempotent(
             ),
         )
     )
-    db.set_config("scoring.star_log_slope", "0.72", source="manual")
+    before_part = db.get_part("vllm-project/vllm")
+    assert before_part is not None
+    db.set_config("score.trend.star_log_slope", "0.55", source="manual")
 
     first = await rescore_analyzed_facts(db, refresh_github=False)
     assert first.checked == 1
@@ -882,6 +884,7 @@ async def test_rescore_analyzed_facts_db_only_applies_policy_and_is_idempotent(
     assert updated_part.scores.performance == 4.5
     assert updated_part.scores.maintenance == 4.55
     assert updated_part.scores.future_value == 4.6
+    assert updated_part.updated_at == before_part.updated_at
 
     second = await rescore_analyzed_facts(db, refresh_github=False)
     assert second.updated == 0
