@@ -829,3 +829,227 @@ def test_fact_scorer_uses_scoring_policy_and_fixes_ceilings() -> None:
         StaticMetrics(stars=10000, forks=1000), "Code_Tool", policy=steep
     ).trend
     assert s_10k_steep > s_10k
+
+
+@pytest.mark.asyncio
+async def test_rescore_analyzed_facts_db_only_applies_policy_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+    from git_my_parts.scorer.self_healing import rescore_analyzed_facts
+    from git_my_parts.storage.db import CatalogDB
+
+    db = CatalogDB(db_path=tmp_path / "rescore.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="vllm-project/vllm",
+            url="https://github.com/vllm-project/vllm",
+            source_track="trend",
+            priority="P1",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(
+                stars=50_000,
+                forks=8_000,
+                dependency_weight=1,
+                dependency_summary="0 packages (Pure Spec/Prompt/Workflow)",
+            ),
+            component_type="Code_Tool",
+            scores=RubricScores(
+                quality=4.2,
+                performance=4.5,
+                trend=5.0,
+                compatibility=4.0,
+                maintenance=4.55,
+                lightness=5.0,
+                future_value=4.6,
+                total_score=4.55,
+                confidence=0.9,
+            ),
+        )
+    )
+    db.set_config("scoring.star_log_slope", "0.72", source="manual")
+
+    first = await rescore_analyzed_facts(db, refresh_github=False)
+    assert first.checked == 1
+    assert first.updated == 1
+    assert first.mode == "db_only"
+
+    updated_part = db.get_part("vllm-project/vllm")
+    assert updated_part is not None
+    assert updated_part.scores.trend < 5.0
+    assert updated_part.scores.quality == 4.2
+    assert updated_part.scores.performance == 4.5
+    assert updated_part.scores.maintenance == 4.55
+    assert updated_part.scores.future_value == 4.6
+
+    second = await rescore_analyzed_facts(db, refresh_github=False)
+    assert second.updated == 0
+    assert second.unchanged == 1
+
+
+@pytest.mark.asyncio
+async def test_rescore_analyzed_facts_refresh_github_updates_maintenance_and_dynamic_deps(
+    tmp_path: Path,
+) -> None:
+    from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+    from git_my_parts.scorer.self_healing import rescore_analyzed_facts
+    from git_my_parts.storage.db import CatalogDB
+
+    db = CatalogDB(db_path=tmp_path / "rescore_gh.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="vllm-project/vllm",
+            url="https://github.com/vllm-project/vllm",
+            source_track="trend",
+            priority="P1",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=50_000, forks=8_000, dependency_weight=1),
+            component_type="Code_Tool",
+            scores=RubricScores(
+                quality=4.3,
+                performance=4.8,
+                trend=5.0,
+                compatibility=4.1,
+                maintenance=4.55,
+                lightness=5.0,
+                future_value=4.9,
+                total_score=4.66,
+                confidence=0.92,
+            ),
+        )
+    )
+
+    async def fake_fetcher(repo_id: str) -> dict[str, object]:
+        assert repo_id == "vllm-project/vllm"
+        return {
+            "meta": {
+                "stargazers_count": 55_000,
+                "forks_count": 9_000,
+                "open_issues_count": 120,
+                "pushed_at": "2026-11-26T00:00:00Z",
+            },
+            "commit_sha": "abc123def",
+            "raw_paths": ["pyproject.toml", "CHANGELOG.md", "tests/test_engine.py"],
+            "manifest_name": "pyproject.toml",
+            "manifest_content": '[project]\nname = "vllm"\ndynamic = ["dependencies"]\n',
+        }
+
+    stats = await rescore_analyzed_facts(
+        db,
+        refresh_github=True,
+        github_fetcher=fake_fetcher,
+    )
+    assert stats.checked == 1
+    assert stats.updated == 1
+    assert stats.mode == "refresh_github"
+
+    part = db.get_part("vllm-project/vllm")
+    assert part is not None
+    assert part.static_metrics.dependency_weight == 3
+    assert part.static_metrics.has_tests is True
+    assert part.scores.maintenance == pytest.approx(5.0, abs=0.01)
+    assert part.scores.lightness == 3.0
+    assert part.scores.performance == 4.8
+    assert part.scores.future_value == 4.9
+
+
+@pytest.mark.asyncio
+async def test_rescore_analyzed_facts_stops_on_rate_limit_and_handles_item_error(
+    tmp_path: Path,
+) -> None:
+    from git_my_parts.collector.trending import GitHubRateLimitError
+    from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+    from git_my_parts.scorer.self_healing import rescore_analyzed_facts
+    from git_my_parts.storage.db import CatalogDB
+
+    db = CatalogDB(db_path=tmp_path / "rescore_err.db")
+    db.initialize()
+    for repo_id, stars in [("o/broken", 10_000), ("o/ratelimit", 5_000), ("o/skipped", 1_000)]:
+        db.upsert_part(
+            PartRecord(
+                repo_id=repo_id,
+                url=f"https://github.com/{repo_id}",
+                source_track="trend",
+                priority="P1",
+                status="ANALYZED",
+                static_metrics=StaticMetrics(stars=stars),
+                scores=RubricScores(
+                    quality=4.0,
+                    performance=4.0,
+                    trend=4.0,
+                    compatibility=4.0,
+                    maintenance=4.0,
+                    lightness=4.0,
+                    future_value=4.0,
+                    total_score=4.0,
+                ),
+            )
+        )
+
+    async def fake_fetcher(repo_id: str) -> dict[str, object]:
+        if repo_id == "o/broken":
+            raise RuntimeError("temporary 500")
+        if repo_id == "o/ratelimit":
+            raise GitHubRateLimitError("403 limit", retry_after_seconds=60)
+        raise AssertionError("Should stop before third repo")
+
+    stats = await rescore_analyzed_facts(
+        db,
+        refresh_github=True,
+        github_fetcher=fake_fetcher,
+    )
+    assert stats.failed == 1
+    assert stats.rate_limited is True
+    assert stats.updated == 0
+
+
+def test_cli_heal_rescore_facts_runs_without_gemini_api_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from git_my_parts.cli import main
+    from git_my_parts.config import get_settings
+    from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+    from git_my_parts.storage.db import CatalogDB
+
+    db_path = tmp_path / "cli_rescore.db"
+    db = CatalogDB(db_path=db_path)
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/demo",
+            url="https://github.com/o/demo",
+            source_track="trend",
+            priority="P1",
+            status="ANALYZED",
+            static_metrics=StaticMetrics(stars=10_000, forks=1_000, dependency_weight=2),
+            scores=RubricScores(
+                quality=4.0,
+                performance=4.0,
+                trend=5.0,
+                compatibility=4.0,
+                maintenance=4.5,
+                lightness=4.0,
+                future_value=4.0,
+                total_score=4.21,
+            ),
+        )
+    )
+
+    monkeypatch.setenv("GMP_DB_PATH", str(db_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    try:
+        rc = main(["heal", "--rescore-facts", "--pending-limit", "0", "--provisional-limit", "0"])
+    finally:
+        get_settings.cache_clear()
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["rescore_facts"]["checked"] == 1
+    assert out["rescore_facts"]["updated"] == 1
+    assert out["rescore_facts"]["mode"] == "db_only"

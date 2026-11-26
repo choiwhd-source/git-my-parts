@@ -20,7 +20,12 @@ from git_my_parts.collector.trending import TrendCollector
 from git_my_parts.config import get_settings
 from git_my_parts.pipeline import RepoPipeline
 from git_my_parts.scorer.self_audit import SelfAuditEngine
-from git_my_parts.scorer.self_healing import SelfHealingWorker
+from git_my_parts.scorer.self_healing import (
+    HealRunStats,
+    QueueRunStats,
+    SelfHealingWorker,
+    rescore_analyzed_facts,
+)
 from git_my_parts.storage.db import CatalogDB
 
 
@@ -89,6 +94,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--repair-summaries",
         action="store_true",
         help="Zero-token repair of list-string problem_solved summaries in SQLite & FTS5",
+    )
+    heal_parser.add_argument(
+        "--rescore-facts",
+        action="store_true",
+        help="Zero-LLM-token rescoring of ANALYZED fact scores using current ScoringPolicy",
+    )
+    heal_parser.add_argument(
+        "--refresh-github",
+        action="store_true",
+        help="Used with --rescore-facts to refresh GitHub metadata/tree/manifest before rescoring",
     )
 
     serve_parser = subparsers.add_parser(
@@ -188,29 +203,53 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "heal":
         settings = get_settings()
-        if not settings.gemini_api_key:
+        needs_llm = (
+            args.pending_limit > 0
+            or args.provisional_limit > 0
+            or args.reembed_all
+        )
+        if needs_llm and not settings.gemini_api_key:
             print("ERROR: GEMINI_API_KEY is not configured.")
             return 1
         db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
         db.initialize()
-        pipeline = RepoPipeline(
-            db=db,
-            gemini_api_key=settings.gemini_api_key,
-            github_token=settings.github_token,
-        )
-        worker = SelfHealingWorker(db=db, pipeline=pipeline)
         repaired = db.repair_list_string_summaries() if args.repair_summaries else 0
-        pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
-        heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
-        reembedded = asyncio.run(pipeline.reembed_all_analyzed()) if args.reembed_all else 0
+        rescore_stats = (
+            asyncio.run(
+                rescore_analyzed_facts(
+                    db,
+                    refresh_github=args.refresh_github,
+                    github_token=settings.github_token,
+                )
+            )
+            if args.rescore_facts
+            else None
+        )
+        if needs_llm:
+            pipeline = RepoPipeline(
+                db=db,
+                gemini_api_key=settings.gemini_api_key,
+                github_token=settings.github_token,
+            )
+            worker = SelfHealingWorker(db=db, pipeline=pipeline)
+            pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
+            heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
+            reembedded = asyncio.run(pipeline.reembed_all_analyzed()) if args.reembed_all else 0
+        else:
+            pending_stats = QueueRunStats()
+            heal_stats = HealRunStats()
+            reembedded = 0
+        payload: dict[str, object] = {
+            "repaired_summaries": repaired,
+            "pending": pending_stats.model_dump(),
+            "provisional_upgrade": heal_stats.model_dump(),
+            "reembedded": reembedded,
+        }
+        if rescore_stats is not None:
+            payload["rescore_facts"] = rescore_stats.model_dump()
         print(
             json.dumps(
-                {
-                    "repaired_summaries": repaired,
-                    "pending": pending_stats.model_dump(),
-                    "provisional_upgrade": heal_stats.model_dump(),
-                    "reembedded": reembedded,
-                },
+                payload,
                 indent=2,
                 ensure_ascii=False,
             )

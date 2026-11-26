@@ -1,13 +1,31 @@
 """Self-Healing worker for P0->P1->P2 queue processing and provisional score upgrades."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
-from git_my_parts.collector.trending import GitHubRateLimitError
-from git_my_parts.models import Priority, SourceTrack
+from git_my_parts.collector.preprocessor import (
+    MANIFEST_FILENAMES,
+    extract_dependency_weight,
+)
+from git_my_parts.collector.trending import (
+    GitHubRateLimitError,
+    compute_rate_limit_wait_seconds,
+    is_github_rate_limit_response,
+)
+from git_my_parts.models import (
+    ComponentType,
+    Priority,
+    ScoringPolicy,
+    SourceTrack,
+    StaticMetrics,
+)
 from git_my_parts.pipeline import RepoPipeline
+from git_my_parts.scorer.fact_scorer import compute_fact_scores
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.storage.dedup_grouper import reevaluate_cluster_primary
 
@@ -177,3 +195,341 @@ class SelfHealingWorker:
             upgraded=upgraded,
             still_provisional=still_provisional,
         )
+
+
+class RescoreRunStats(BaseModel):
+    """Outcome summary for zero-LLM-token fact rescoring of ANALYZED parts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    checked: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    failed: int = 0
+    rate_limited: bool = False
+    mode: Literal["db_only", "refresh_github"] = "db_only"
+
+
+async def _fetch_lightweight_github_facts(
+    client: httpx.AsyncClient,
+    repo_id: str,
+) -> dict[str, Any]:
+    """Fetch only repo metadata, tree paths, and first dependency manifest (0 LLM tokens)."""
+    meta_resp = await client.get(f"https://api.github.com/repos/{repo_id}")
+    if is_github_rate_limit_response(meta_resp):
+        raise GitHubRateLimitError(
+            f"GitHub API rate limit exceeded for {repo_id}",
+            retry_after_seconds=compute_rate_limit_wait_seconds(meta_resp),
+        )
+    meta_resp.raise_for_status()
+    meta = meta_resp.json()
+    branch = str(meta.get("default_branch", "main"))
+
+    tree_resp = await client.get(
+        f"https://api.github.com/repos/{repo_id}/git/trees/{branch}?recursive=1"
+    )
+    if is_github_rate_limit_response(tree_resp):
+        raise GitHubRateLimitError(
+            f"GitHub Trees API rate limit exceeded for {repo_id}",
+            retry_after_seconds=compute_rate_limit_wait_seconds(tree_resp),
+        )
+    commit_sha = branch
+    raw_paths: list[str] = []
+    if tree_resp.status_code == 200:
+        tree_data = tree_resp.json()
+        commit_sha = str(tree_data.get("sha", branch))
+        raw_paths = [
+            str(item["path"])
+            for item in tree_data.get("tree", [])
+            if item.get("type") == "blob"
+        ]
+        if tree_data.get("truncated") and not raw_paths:
+            root_resp = await client.get(
+                f"https://api.github.com/repos/{repo_id}/git/trees/{branch}"
+            )
+            if root_resp.status_code == 200:
+                raw_paths = [
+                    str(item["path"])
+                    for item in root_resp.json().get("tree", [])
+                    if item.get("type") == "blob"
+                ]
+
+    manifest_name: str | None = None
+    manifest_content: str | None = None
+    path_set = set(raw_paths)
+    for cand in MANIFEST_FILENAMES:
+        if cand in path_set:
+            m_resp = await client.get(
+                f"https://raw.githubusercontent.com/{repo_id}/{branch}/{cand}"
+            )
+            if m_resp.status_code == 200:
+                manifest_name = cand
+                manifest_content = m_resp.text
+                break
+
+    return {
+        "meta": meta,
+        "commit_sha": commit_sha,
+        "raw_paths": raw_paths,
+        "manifest_name": manifest_name,
+        "manifest_content": manifest_content,
+    }
+
+
+def _compute_pushed_days_ago(meta: dict[str, Any]) -> int:
+    pushed_raw = str(meta.get("pushed_at") or "").strip()
+    if not pushed_raw:
+        return 0
+    pushed_at = datetime.fromisoformat(pushed_raw.replace("Z", "+00:00"))
+    return max(0, (datetime.now(tz=UTC) - pushed_at).days)
+
+
+async def rescore_analyzed_facts(
+    db: CatalogDB,
+    *,
+    refresh_github: bool = False,
+    github_token: str | None = None,
+    github_fetcher: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+) -> RescoreRunStats:
+    """Recompute deterministic fact scores for ANALYZED parts using current ScoringPolicy."""
+    policy = ScoringPolicy.from_config(db.list_all_config())
+    mode: Literal["db_only", "refresh_github"] = (
+        "refresh_github" if refresh_github else "db_only"
+    )
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT repo_id, component_type, stars, forks, dependency_weight,
+                   dependency_summary, has_tests, last_commit_sha,
+                   score_quality, score_performance, score_trend,
+                   score_compatibility, score_maintenance, score_lightness,
+                   score_future_value, total_score
+            FROM parts_catalog
+            WHERE status = 'ANALYZED'
+            ORDER BY stars DESC, repo_id ASC
+            """
+        ).fetchall()
+
+    updated = 0
+    unchanged = 0
+    failed = 0
+    rate_limited = False
+
+    client: httpx.AsyncClient | None = None
+    if refresh_github and github_fetcher is None:
+        headers = {"User-Agent": "git-my-parts-rescore"}
+        if github_token:
+            headers["Authorization"] = f"Bearer {github_token}"
+        client = httpx.AsyncClient(timeout=15.0, headers=headers)
+
+    try:
+        for row in rows:
+            repo_id = str(row["repo_id"])
+            comp_type: ComponentType = row["component_type"]
+            old_stars = int(row["stars"] or 0)
+            old_forks = int(row["forks"] or 0)
+            old_dep_weight = int(row["dependency_weight"] or 3)
+            old_dep_summary = str(row["dependency_summary"] or "")
+            old_has_tests = bool(row["has_tests"])
+            old_sha = str(row["last_commit_sha"] or "")
+
+            score_quality = float(row["score_quality"])
+            score_performance = float(row["score_performance"])
+            old_trend = float(row["score_trend"])
+            score_compatibility = float(row["score_compatibility"])
+            old_maintenance = float(row["score_maintenance"])
+            old_lightness = float(row["score_lightness"])
+            score_future_value = float(row["score_future_value"])
+            old_total = float(row["total_score"])
+
+            if not refresh_github:
+                metrics = StaticMetrics(
+                    stars=old_stars,
+                    forks=old_forks,
+                    dependency_weight=old_dep_weight,
+                    dependency_summary=old_dep_summary,
+                    has_tests=old_has_tests,
+                )
+                fact = compute_fact_scores(metrics, comp_type, policy=policy)
+                new_trend = fact.trend
+                new_lightness = fact.lightness
+                new_total = round(
+                    (
+                        score_quality
+                        + score_performance
+                        + new_trend
+                        + score_compatibility
+                        + old_maintenance
+                        + new_lightness
+                        + score_future_value
+                    )
+                    / 7.0,
+                    2,
+                )
+                if (new_trend, new_lightness, new_total) == (
+                    old_trend,
+                    old_lightness,
+                    old_total,
+                ):
+                    unchanged += 1
+                    continue
+                with db.write_tx() as conn:
+                    conn.execute(
+                        """
+                        UPDATE parts_catalog
+                        SET score_trend = ?,
+                            score_lightness = ?,
+                            total_score = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE repo_id = ?
+                        """,
+                        (new_trend, new_lightness, new_total, repo_id),
+                    )
+                updated += 1
+                continue
+
+            try:
+                if github_fetcher is not None:
+                    bundle = await github_fetcher(repo_id)
+                else:
+                    assert client is not None
+                    bundle = await _fetch_lightweight_github_facts(client, repo_id)
+            except GitHubRateLimitError as exc:
+                logger.warning(
+                    "Fact rescore stopped early at repo=%s due to GitHub rate limit: %s",
+                    repo_id,
+                    exc,
+                )
+                rate_limited = True
+                break
+            except Exception as exc:
+                logger.warning(
+                    "Fact rescore failed for repo=%s (%s): %s",
+                    repo_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                failed += 1
+                continue
+
+            meta = bundle.get("meta") or {}
+            raw_paths = [str(p) for p in (bundle.get("raw_paths") or [])]
+            lower_paths = [p.lower() for p in raw_paths]
+            new_stars = int(meta.get("stargazers_count", old_stars))
+            new_forks = int(meta.get("forks_count", old_forks))
+            new_sha = str(bundle.get("commit_sha") or old_sha)
+            has_changelog = any(
+                p.rsplit("/", 1)[-1].startswith(("changelog", "releases"))
+                for p in lower_paths
+            )
+            new_has_tests = (
+                any(
+                    p.startswith(("tests/", "test/", "__tests__/")) or "/tests/" in p
+                    for p in lower_paths
+                )
+                if raw_paths
+                else old_has_tests
+            )
+            dep = extract_dependency_weight(
+                bundle.get("manifest_name"),
+                bundle.get("manifest_content"),
+                tree_paths=raw_paths,
+            )
+            metrics = StaticMetrics(
+                stars=new_stars,
+                forks=new_forks,
+                dependency_weight=dep.weight,
+                dependency_summary=dep.summary,
+                has_tests=new_has_tests,
+                pushed_days_ago=_compute_pushed_days_ago(meta),
+                open_issues_count=int(meta.get("open_issues_count", 0)),
+                has_releases=has_changelog,
+            )
+            fact = compute_fact_scores(metrics, comp_type, policy=policy)
+            new_maintenance = fact.maintenance
+            new_trend = fact.trend
+            new_lightness = fact.lightness
+            new_total = round(
+                (
+                    score_quality
+                    + score_performance
+                    + new_trend
+                    + score_compatibility
+                    + new_maintenance
+                    + new_lightness
+                    + score_future_value
+                )
+                / 7.0,
+                2,
+            )
+            changed = (
+                new_stars,
+                new_forks,
+                dep.weight,
+                dep.summary,
+                new_has_tests,
+                new_sha,
+                new_maintenance,
+                new_trend,
+                new_lightness,
+                new_total,
+            ) != (
+                old_stars,
+                old_forks,
+                old_dep_weight,
+                old_dep_summary,
+                old_has_tests,
+                old_sha,
+                old_maintenance,
+                old_trend,
+                old_lightness,
+                old_total,
+            )
+            if not changed:
+                unchanged += 1
+                continue
+            with db.write_tx() as conn:
+                conn.execute(
+                    """
+                    UPDATE parts_catalog
+                    SET stars = ?,
+                        forks = ?,
+                        dependency_weight = ?,
+                        dependency_summary = ?,
+                        has_tests = ?,
+                        last_commit_sha = ?,
+                        score_maintenance = ?,
+                        score_trend = ?,
+                        score_lightness = ?,
+                        total_score = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE repo_id = ?
+                    """,
+                    (
+                        new_stars,
+                        new_forks,
+                        dep.weight,
+                        dep.summary,
+                        int(new_has_tests),
+                        new_sha,
+                        new_maintenance,
+                        new_trend,
+                        new_lightness,
+                        new_total,
+                        repo_id,
+                    ),
+                )
+            updated += 1
+    finally:
+        if client is not None:
+            await client.aclose()
+
+    return RescoreRunStats(
+        checked=len(rows),
+        updated=updated,
+        unchanged=unchanged,
+        failed=failed,
+        rate_limited=rate_limited,
+        mode=mode,
+    )
