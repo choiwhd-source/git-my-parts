@@ -505,12 +505,24 @@ class RepoPipeline:
         vec = await self.embedder.embed(embed_text)
         embedding_blob = vector_to_blob(vec) if vec is not None else existing.embedding_blob
 
+        skill_audit_report = evaluate_skill_static(
+            [e.path for e in bundle["entries"]],
+            bundle["readme_text"],
+            str(bundle.get("skill_md_text") or ""),
+        )
+        skill_audit_dict = (
+            skill_audit_report.model_dump()
+            if (skill_audit_report.is_skill_repo or skill_audit_report.security_warnings)
+            else None
+        )
+
         updated = existing.model_copy(
             update={
                 "one_line_pitch": summary.one_line_pitch,
                 "problem_solved": summary.problem_solved,
                 "key_features": summary.key_features,
                 "embedding_blob": embedding_blob,
+                "skill_audit": skill_audit_dict,
             }
         )
         self.db.upsert_part(updated)

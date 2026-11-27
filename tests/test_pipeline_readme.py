@@ -131,3 +131,58 @@ async def test_fetch_github_bundle_fetches_primary_skill_md_from_raw(
     monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
     bundle = await pipeline._fetch_github_bundle("o/skill-repo")
     assert "name: demo" in bundle["skill_md_text"]
+
+
+@pytest.mark.asyncio
+async def test_resummarize_refreshes_stale_skill_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from git_my_parts.models import PartRecord
+    from git_my_parts.scorer.summarizer import PartSummary
+
+    db = CatalogDB(tmp_path / "pipe_resum.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/emoji",
+            url="https://github.com/o/emoji",
+            status="ANALYZED",
+            skill_audit={
+                "is_skill_repo": True,
+                "has_high_risk_security": True,
+                "security_warnings": ["Hidden Unicode / BiDi control characters detected"],
+                "quality_score": 75,
+            },
+        )
+    )
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    async def fake_bundle(repo_id: str) -> dict:
+        from git_my_parts.collector.preprocessor import TreeEntry
+
+        return {
+            "meta": {"description": "d", "topics": []},
+            "branch": "main",
+            "commit_sha": "sha",
+            "entries": [TreeEntry(path="SKILL.md", size=10)],
+            "readme_text": "[❤️\u200d🩹 A] [🏋️\u200d♂️ B]",
+            "manifest_name": None,
+            "manifest_content": None,
+            "skill_md_text": "---\nname: demo\ndescription: demo skill\n---\n",
+        }
+
+    async def fake_generate(**_: object) -> PartSummary:
+        return PartSummary(one_line_pitch="p", problem_solved="s", key_features=["k"])
+
+    async def fake_embed(_: str) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline, "_fetch_github_bundle", fake_bundle)
+    monkeypatch.setattr(pipeline.summarizer, "generate", fake_generate)
+    monkeypatch.setattr(pipeline.embedder, "embed", fake_embed)
+
+    updated = await pipeline.resummarize("o/emoji")
+    assert updated.skill_audit is not None
+    assert updated.skill_audit["has_high_risk_security"] is False
+    assert updated.skill_audit["security_warnings"] == []
+    assert updated.skill_audit["quality_score"] == 100
