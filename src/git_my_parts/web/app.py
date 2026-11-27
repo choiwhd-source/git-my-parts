@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import math
+import re
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
@@ -33,6 +34,7 @@ from git_my_parts.models import (
     PartRecord,
     PartReview,
     PartStatus,
+    ScoringPolicy,
     derive_taxonomy_l1,
     validate_config_value,
 )
@@ -116,6 +118,10 @@ _STAGE2_REASON_MAP: dict[str, str] = {
 }
 
 
+DEFAULT_VALUABLE_THRESHOLD_PCT = 70
+_DROP_THRESHOLD_RE = re.compile(r"<\s*([0-9]+(?:\.[0-9]+)?)")
+
+
 def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
     """Build a zero-token Korean diagnostic explanation for a SKIPPED catalog record."""
     if part.status != "SKIPPED":
@@ -166,11 +172,17 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
         }
 
     prob_pct = round(part.is_valuable_prob * 100)
+    thresh_pct = DEFAULT_VALUABLE_THRESHOLD_PCT
+    thresh_match = _DROP_THRESHOLD_RE.search(raw_reason)
+    if thresh_match is not None:
+        parsed = float(thresh_match.group(1))
+        if 0.0 < parsed <= 1.0:
+            thresh_pct = round(parsed * 100)
     if "is_valuable_prob" in raw_reason or part.is_valuable_prob < 0.70:
-        summary = f"AI 실무 가치 미달 ({prob_pct}% < 70%)"
+        summary = f"AI 실무 가치 미달 ({prob_pct}% < {thresh_pct}%)"
         bullets.append(
             f"AI({part.analyzed_by or 'Decision'})가 과장 광고·래퍼가 아닌 "
-            f"실질 개발/스킬 가치 확률을 {prob_pct}%로 판정했습니다 (통과 기준 70%)."
+            f"실질 개발/스킬 가치 확률을 {prob_pct}%로 판정했습니다 (통과 기준 {thresh_pct}%)."
         )
     else:
         summary = f"3단계 AI 정성 판정에서 제외됨 ({raw_reason or '기준 미달'})"
@@ -207,6 +219,35 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
         "summary": summary,
         "raw_reason": raw_reason or stage,
         "bullets": bullets,
+    }
+
+
+def explain_review_reason(
+    part: PartRecord, *, low_confidence_threshold: float = 0.65
+) -> dict[str, str] | None:
+    """Build a zero-token Korean explanation of why a record is flagged needs_review."""
+    if not part.needs_review:
+        return None
+    conf_pct = round(part.scores.confidence * 100)
+    thresh_pct = round(low_confidence_threshold * 100)
+    has_security = bool(part.skill_audit and part.skill_audit.get("has_high_risk_security"))
+    low_conf = part.scores.confidence < low_confidence_threshold
+    reasons: list[str] = []
+    notes: list[str] = []
+    if has_security:
+        reasons.append("스킬 보안 정적 진단 고위험 경고")
+        notes.append("스킬 보안 정적 진단에서 고위험 경고가 감지되어 검토 표시가 붙었습니다.")
+    if low_conf:
+        reasons.append(f"AI 확신도 {conf_pct}% (< {thresh_pct}%)")
+        notes.append(f"AI 확신도가 {thresh_pct}% 미만이어서 검토 표시가 붙었습니다.")
+    if not reasons:
+        reasons.append(f"경계선 자동 승격 또는 수동 확인 필요 (AI 확신도 {conf_pct}%)")
+        notes.append("실무 가치 경계선에서 자동 승격되어 사람의 확인이 필요합니다.")
+    notes.append("요약·분류가 적절하면 [검토 완료]를 누르거나 수정 후 저장하세요.")
+    return {
+        "short_label": " · ".join(reasons),
+        "title": " / ".join(reasons),
+        "description": " ".join(notes),
     }
 
 
@@ -380,7 +421,15 @@ def create_web_app(
             if p.status == "SKIPPED" and (info := explain_drop_reason(p)) is not None
         }
         display_statuses = {p.repo_id: get_display_status(p) for p in parts}
-
+        review_threshold = ScoringPolicy.from_config(
+            db.list_all_config()
+        ).low_confidence_threshold
+        review_explanations = {
+            p.repo_id: info
+            for p in parts
+            if (info := explain_review_reason(p, low_confidence_threshold=review_threshold))
+            is not None
+        }
         def page_url(target_page: int) -> str:
             params: dict[str, str | int] = {"page": target_page, "per_page": per_page_int}
             if q:
@@ -504,6 +553,7 @@ def create_web_app(
                 "reset_url": reset_url,
                 "drop_explanations": drop_explanations,
                 "display_statuses": display_statuses,
+                "review_explanations": review_explanations,
                 "q": q,
                 "status": status,
                 "component_type": component_type,
@@ -711,6 +761,12 @@ def create_web_app(
                 "reviews": db.list_part_reviews(repo_id),
                 "feedback_tags": FEEDBACK_TAGS,
                 "drop_info": explain_drop_reason(part),
+                "review_info": explain_review_reason(
+                    part,
+                    low_confidence_threshold=ScoringPolicy.from_config(
+                        db.list_all_config()
+                    ).low_confidence_threshold,
+                ),
                 "display_status": get_display_status(part),
                 "notice": notice,
             },

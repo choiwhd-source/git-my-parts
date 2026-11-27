@@ -1,6 +1,7 @@
 """Zero-token static skill evaluator (SkillEvaluator Tier 1: Harness & Security Hygiene)."""
 
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -8,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 MAX_DESCRIPTION_CHARS = 1024
 MAX_SECURITY_SCAN_CHARS = 32_768
 
-_HIDDEN_UNICODE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+_ZWJ = "\u200d"
+_ALWAYS_SUSPICIOUS_UNICODE_RE = re.compile(r"[\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_VARIATION_SELECTOR_16 = 0xFE0F
+_SKIN_TONE_RANGE = (0x1F3FB, 0x1F3FF)
+_EMOJI_SYMBOL_RANGES = ((0x2600, 0x27BF), (0x1F000, 0x1FAFF))
+_EXTRA_EMOJI_JOIN_CODEPOINTS = frozenset({0x23CF, 0x23E9, 0x23EA, 0x23F0, 0x23F3, 0x2B50, 0x2B55})
 _PIPE_TO_SHELL_RE = re.compile(
     r"(?:curl|wget)\s+[^|\n]{1,200}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b",
     re.IGNORECASE,
@@ -93,6 +99,32 @@ def _parse_yaml_frontmatter(text: str) -> dict[str, str] | None:
     return result
 
 
+def _is_emoji_join_neighbor(ch: str) -> bool:
+    """Return True if ch can legitimately sit next to a ZWJ inside an emoji sequence."""
+    cp = ord(ch)
+    if cp == _VARIATION_SELECTOR_16 or _SKIN_TONE_RANGE[0] <= cp <= _SKIN_TONE_RANGE[1]:
+        return True
+    if unicodedata.category(ch) != "So":
+        return False
+    if cp in _EXTRA_EMOJI_JOIN_CODEPOINTS:
+        return True
+    return any(lo <= cp <= hi for lo, hi in _EMOJI_SYMBOL_RANGES)
+
+
+def _has_suspicious_hidden_unicode(text: str) -> bool:
+    """Detect hidden/BiDi control chars, allowing ZWJ only inside emoji sequences."""
+    if _ALWAYS_SUSPICIOUS_UNICODE_RE.search(text):
+        return True
+    idx = text.find(_ZWJ)
+    while idx != -1:
+        if idx == 0 or idx == len(text) - 1:
+            return True
+        if not (_is_emoji_join_neighbor(text[idx - 1]) and _is_emoji_join_neighbor(text[idx + 1])):
+            return True
+        idx = text.find(_ZWJ, idx + 1)
+    return False
+
+
 def _is_placeholder_secret(token: str) -> bool:
     lower = token.lower()
     if any(word in lower for word in _PLACEHOLDER_WORDS):
@@ -169,7 +201,7 @@ def evaluate_skill_static(
     high_risk_count = 0
     caution_count = 0
 
-    if _HIDDEN_UNICODE_RE.search(scan_text):
+    if _has_suspicious_hidden_unicode(scan_text):
         high_risk_count += 1
         security_warnings.append(
             "Hidden Unicode / BiDi control characters detected (prompt injection risk)"

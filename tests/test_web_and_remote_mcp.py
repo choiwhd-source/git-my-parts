@@ -9,7 +9,7 @@ from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
 from git_my_parts.mcp_server.server import PartsMcpService
 from git_my_parts.models import MissedViralLog, PartRecord, RubricScores, StaticMetrics
 from git_my_parts.storage.db import CatalogDB
-from git_my_parts.web.app import create_web_app, explain_drop_reason
+from git_my_parts.web.app import create_web_app, explain_drop_reason, explain_review_reason
 
 
 def _seed_db(tmp_path: Path) -> CatalogDB:
@@ -1276,3 +1276,79 @@ async def test_web_settings_score_config_auto_rescores_analyzed_parts(tmp_path: 
         restored = db.get_part("o/demo")
         assert restored is not None
         assert restored.scores.trend == pytest.approx(3.77, abs=0.01)
+
+
+def _skipped_part(drop_reason: str, prob: float) -> PartRecord:
+    return PartRecord(
+        repo_id="o/skipped",
+        url="https://github.com/o/skipped",
+        status="SKIPPED",
+        drop_stage="STAGE_3_DECISION",
+        drop_reason=drop_reason,
+        is_valuable_prob=prob,
+        static_metrics=StaticMetrics(stars=100),
+    )
+
+
+def test_explain_drop_reason_uses_actual_threshold_from_drop_reason() -> None:
+    info = explain_drop_reason(_skipped_part("is_valuable_prob(0.25) < 0.60", 0.25))
+    assert info is not None
+    assert info["summary"] == "AI 실무 가치 미달 (25% < 60%)"
+    assert "통과 기준 60%" in info["bullets"][0]
+
+    fallback = explain_drop_reason(_skipped_part("", 0.25))
+    assert fallback is not None
+    assert fallback["summary"] == "AI 실무 가치 미달 (25% < 70%)"
+
+
+def _review_part(
+    *, needs_review: bool, confidence: float, high_risk: bool = False
+) -> PartRecord:
+    return PartRecord(
+        repo_id="o/review",
+        url="https://github.com/o/review",
+        status="ANALYZED",
+        needs_review=needs_review,
+        scores=RubricScores(confidence=confidence),
+        skill_audit={"has_high_risk_security": True, "security_warnings": ["x"]}
+        if high_risk
+        else None,
+    )
+
+
+def test_explain_review_reason_distinguishes_actual_causes() -> None:
+    assert explain_review_reason(_review_part(needs_review=False, confidence=0.5)) is None
+
+    sec = explain_review_reason(_review_part(needs_review=True, confidence=0.75, high_risk=True))
+    assert sec is not None
+    assert "보안" in sec["short_label"]
+    assert "< 60%" not in sec["short_label"]
+    assert "< 65%" not in sec["short_label"]
+
+    low = explain_review_reason(
+        _review_part(needs_review=True, confidence=0.55), low_confidence_threshold=0.65
+    )
+    assert low is not None
+    assert "AI 확신도 55% (< 65%)" in low["short_label"]
+
+    border = explain_review_reason(_review_part(needs_review=True, confidence=0.80))
+    assert border is not None
+    assert "경계선" in border["short_label"]
+
+
+def test_dashboard_and_detail_show_real_review_reason(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "review.db")
+    db.initialize()
+    db.upsert_part(_review_part(needs_review=True, confidence=0.75, high_risk=True))
+    app = create_web_app(
+        db=db,
+        service=PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "c"))),
+        bearer_token="secret123",
+    )
+    headers = {"Authorization": "Bearer secret123"}
+    with TestClient(app) as client:
+        for url in ("/", "/parts/o/review"):
+            resp = client.get(url, headers=headers)
+            assert resp.status_code == 200
+            assert "스킬 보안 정적 진단 고위험 경고" in resp.text
+            assert "&lt; 60%" not in resp.text

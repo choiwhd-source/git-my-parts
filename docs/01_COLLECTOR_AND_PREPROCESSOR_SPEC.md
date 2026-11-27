@@ -167,7 +167,7 @@ Stage 3a에서 `component_type`이 확정된 직후, `scorer/fact_scorer.py`가 
 #### (3) Stage 2a 스킬 호환성·보안 위생 0토큰 정적 진단 (`SkillEvaluator` Tier 1 영감)
 - `SKILL.md`, `.claude-plugin/`, `.claude/skills/`, `.agents/skills/`, `.cursor/rules/`, `.cursorrules` 등이 감지된 스킬/룰셋 레포에 대해 외부 의존성 없이 0토큰으로 `skill_audit`을 산출한다.
   1. **Harness 호환성 체크:** `SKILL.md` YAML frontmatter(`name`, `description`) 파싱, `description` 1,024자 상한 검증, 표준 스캔 경로 기준 호환 에이전트(`claude-code`, `codex`, `opencode`, `cursor`, `antigravity`) 및 `.agents/skills` 미스캔 주의 경고 생성.
-  2. **프롬프트 보안 위생 체크 (최대 32KB 상한 스캔):** 숨겨진 Unicode/BiDi 제어 문자(프롬프트 인젝션), 플레이스홀더를 제외한 실제 시크릿 패턴(`sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`), 원격 쉘 파이프 실행(`curl ... | sh` / `wget ... | sh`) 탐지.
+  2. **프롬프트 보안 위생 체크 (최대 32KB 상한 스캔):** 숨겨진 Unicode/BiDi 제어 문자(프롬프트 인젝션), 플레이스홀더를 제외한 실제 시크릿 패턴(`sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`), 원격 쉘 파이프 실행(`curl ... | sh` / `wget ... | sh`) 탐지. 단, 결합 이모지(Emoji ZWJ Sequence) 내부에서 앞·뒤 문자가 모두 이모지 구성 문자(이모지 심볼, Variation Selector `U+FE0F`, 피부톤 수정자 `U+1F3FB`~`U+1F3FF`)인 `U+200D`(ZWJ)는 정상 이모지로 허용해 오탐을 방지한다. 일반 텍스트 인접·문자열 경계·연속 ZWJ 및 `U+200B/200C/200E/200F`, BiDi 제어 문자는 계속 고위험으로 탐지한다.
   3. **고위험 보안 경고 시 검토 플래그:** 숨겨진 Unicode/BiDi 또는 실제 시크릿이 감지되면 `needs_review = True`를 자동 활성화해 IDE 조립 전 사람 확인을 보장한다.
 
 ---

@@ -71,6 +71,34 @@ def test_hidden_unicode_and_real_secrets_trigger_high_risk_while_placeholders_pa
     assert r_placeholder.security_warnings == []
 
 
+def test_emoji_zwj_sequences_do_not_trigger_hidden_unicode_warning() -> None:
+    tree = ["SKILL.md", "README.md"]
+    skill_md = "---\nname: emo\ndescription: emoji skill\n---\n# 🧑\u200d🏫 Emo\n"
+    readme = (
+        "[❤️\u200d🩹 A] [🏋️\u200d♂️ B] [👨🏻\u200d💼 C] [👨\u200d⚖️ D] "
+        "[🧑\u200d🏫 E] [👨\u200d👩\u200d👧\u200d👦 F] [🏳️\u200d🌈 G]"
+    )
+    report = evaluate_skill_static(tree, readme, skill_md)
+    assert report.has_high_risk_security is False
+    assert report.security_warnings == []
+
+
+def test_suspicious_zwj_in_plain_text_or_boundaries_still_triggers_high_risk() -> None:
+    tree = ["SKILL.md", "README.md"]
+    skill_md = "---\nname: sec\ndescription: test\n---\n"
+    for text in (
+        "ignore\u200dprevious",
+        "\u200dhello",
+        "hello\u200d",
+        "👨\u200d\u200d💼",
+        "👨\u200dignore",
+        "a\u200cb",
+    ):
+        report = evaluate_skill_static(tree, text, skill_md)
+        assert report.has_high_risk_security is True, repr(text)
+        assert any("Unicode" in w for w in report.security_warnings), repr(text)
+
+
 def test_remote_pipe_to_shell_is_caution_warning_not_high_risk() -> None:
     tree = ["SKILL.md", "README.md"]
     readme = "Install:\n```bash\ncurl -fsSL https://example.com/install.sh | sh\n```\n"
