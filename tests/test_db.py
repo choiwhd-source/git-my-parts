@@ -357,3 +357,146 @@ def test_repair_list_string_summaries_updates_catalog_and_fts_idempotently(tmp_p
     assert fts_row[0] == "[언제 쓰나] 테스트 시\n[적용 방식] pip install"
     # Idempotent on second run
     assert db.repair_list_string_summaries() == 0
+
+
+def test_manual_summarized_at_migration_preservation_and_sort(tmp_path: Path) -> None:
+    legacy_path = tmp_path / "legacy.db"
+    # Simulate an existing DB created before manual_summarized_at existed
+    with sqlite3.connect(legacy_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE parts_catalog (
+                repo_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                default_branch TEXT NOT NULL DEFAULT 'main',
+                source_track TEXT NOT NULL,
+                priority TEXT NOT NULL DEFAULT 'P1',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                last_commit_sha TEXT DEFAULT '',
+                stars INTEGER DEFAULT 0,
+                forks INTEGER DEFAULT 0,
+                main_language TEXT DEFAULT 'Unknown',
+                dependency_weight INTEGER DEFAULT 3,
+                dependency_summary TEXT DEFAULT '',
+                has_tests INTEGER DEFAULT 0,
+                is_valuable_prob REAL DEFAULT 0.0,
+                is_standalone_component INTEGER DEFAULT 0,
+                has_mcp_support INTEGER DEFAULT 0,
+                has_reusable_prompts INTEGER DEFAULT 0,
+                component_type TEXT DEFAULT 'Code_Tool',
+                taxonomy_l1 TEXT DEFAULT '',
+                taxonomy_l2 TEXT DEFAULT '',
+                score_quality REAL DEFAULT 0.0,
+                score_performance REAL DEFAULT 0.0,
+                score_trend REAL DEFAULT 0.0,
+                score_compatibility REAL DEFAULT 0.0,
+                score_maintenance REAL DEFAULT 0.0,
+                score_lightness REAL DEFAULT 0.0,
+                score_future_value REAL DEFAULT 0.0,
+                total_score REAL DEFAULT 0.0,
+                confidence REAL DEFAULT 0.0,
+                core_code_paths_json TEXT DEFAULT '[]',
+                core_prompt_paths_json TEXT DEFAULT '[]',
+                core_spec_paths_json TEXT DEFAULT '[]',
+                one_line_pitch TEXT DEFAULT '',
+                problem_solved TEXT DEFAULT '',
+                key_features_json TEXT DEFAULT '[]',
+                embedding_blob BLOB DEFAULT NULL,
+                primary_repo_id TEXT DEFAULT NULL,
+                drop_stage TEXT DEFAULT NULL,
+                drop_reason TEXT DEFAULT '',
+                use_count INTEGER DEFAULT 0,
+                last_used_at TIMESTAMP DEFAULT NULL,
+                user_rating REAL DEFAULT NULL,
+                adoption_status TEXT DEFAULT NULL,
+                analyzed_by TEXT DEFAULT '',
+                is_provisional INTEGER DEFAULT 0,
+                needs_review INTEGER DEFAULT 0,
+                skill_audit_json TEXT DEFAULT '',
+                retry_count INTEGER DEFAULT 0,
+                next_retry_at TIMESTAMP DEFAULT NULL,
+                error_message TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            """
+        )
+
+    db = CatalogDB(db_path=legacy_path)
+    db.initialize()
+
+    with db.connect() as conn:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(parts_catalog)").fetchall()}
+        indexes = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+        }
+    assert "manual_summarized_at" in cols
+    assert "idx_parts_manual_summarized_at" in indexes
+
+    # Seed 4 records covering all 3 priority tiers of sort_by="manual_summary"
+    db.upsert_part(
+        _make_part(repo_id="o/plain-analyzed", status="ANALYZED").model_copy(
+            update={"one_line_pitch": "Auto analyzed pitch"}
+        )
+    )
+    db.upsert_part(
+        _make_part(repo_id="o/legacy-skipped-sum", status="SKIPPED").model_copy(
+            update={"one_line_pitch": "Legacy manual summary on skipped", "drop_reason": "low"}
+        )
+    )
+    db.upsert_part(
+        _make_part(repo_id="o/manual-skipped", status="SKIPPED").model_copy(
+            update={"one_line_pitch": "Manual skipped summary", "drop_reason": "low"}
+        )
+    )
+    db.upsert_part(
+        _make_part(repo_id="o/manual-analyzed", status="ANALYZED").model_copy(
+            update={"one_line_pitch": "Re-summarized analyzed pitch"}
+        )
+    )
+
+    assert db.mark_manual_summarized("o/manual-skipped") is True
+    assert db.mark_manual_summarized("o/manual-analyzed") is True
+    assert db.mark_manual_summarized("o/nonexistent") is False
+
+    # Explicit deterministic timestamps for ordering verification
+    with db.write_tx() as conn:
+        conn.execute(
+            "UPDATE parts_catalog SET manual_summarized_at = ?, updated_at = ? WHERE repo_id = ?",
+            ("2026-11-27 10:00:00", "2026-11-27 10:00:00", "o/manual-skipped"),
+        )
+        conn.execute(
+            "UPDATE parts_catalog SET manual_summarized_at = ?, updated_at = ? WHERE repo_id = ?",
+            ("2026-11-27 12:00:00", "2026-11-27 12:00:00", "o/manual-analyzed"),
+        )
+        conn.execute(
+            "UPDATE parts_catalog SET updated_at = ? WHERE repo_id = ?",
+            ("2026-11-27 09:00:00", "o/legacy-skipped-sum"),
+        )
+        conn.execute(
+            "UPDATE parts_catalog SET updated_at = ? WHERE repo_id = ?",
+            ("2026-11-27 15:00:00", "o/plain-analyzed"),
+        )
+
+    loaded = db.get_part("o/manual-analyzed")
+    assert loaded is not None
+    assert loaded.manual_summarized_at == "2026-11-27 12:00:00"
+
+    # Re-upserting with manual_summarized_at=None must preserve the stored timestamp
+    db.upsert_part(
+        _make_part(repo_id="o/manual-analyzed", status="ANALYZED").model_copy(
+            update={"one_line_pitch": "Updated pitch without resetting manual_summarized_at"}
+        )
+    )
+    preserved = db.get_part("o/manual-analyzed")
+    assert preserved is not None
+    assert preserved.manual_summarized_at == "2026-11-27 12:00:00"
+
+    ordered = db.list_parts(sort_by="manual_summary", limit=10)
+    assert [p.repo_id for p in ordered] == [
+        "o/manual-analyzed",
+        "o/manual-skipped",
+        "o/legacy-skipped-sum",
+        "o/plain-analyzed",
+    ]

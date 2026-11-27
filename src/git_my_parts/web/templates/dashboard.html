@@ -53,6 +53,7 @@
       <option value="added" {% if sort == "added" %}selected{% endif %}>추가일 최신순</option>
       <option value="added_asc" {% if sort == "added_asc" %}selected{% endif %}>추가일 오래된순</option>
       <option value="recent" {% if sort == "recent" %}selected{% endif %}>최신 갱신순</option>
+      <option value="manual_summary" {% if sort == "manual_summary" %}selected{% endif %}>수동 요약 최신순</option>
       <option value="stars" {% if sort == "stars" %}selected{% endif %}>스타 많은순</option>
       <option value="stars_asc" {% if sort == "stars_asc" %}selected{% endif %}>스타 적은순</option>
       <option value="usage" {% if sort == "usage" %}selected{% endif %}>내 평점 · 활용도순</option>
@@ -141,10 +142,17 @@
         <td data-cell="score" data-label="점수"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>
         <td data-label="추가일" title="{{ p.created_at or '' }}" style="white-space:nowrap;font-size:0.84rem;color:var(--muted);">{{ p.created_at[:10] if p.created_at else '-' }}</td>
         <td data-cell="summary" data-label="요약" style="max-width:420px;">
+          {% set is_manual_summary = p.manual_summarized_at or (p.status in ["SKIPPED", "PENDING"] and p.one_line_pitch) %}
+          {% if is_manual_summary %}
+            <span class="src-tag manual" style="margin-left:0;margin-bottom:4px;display:inline-block;">수동 요약</span>
+          {% endif %}
           {% if p.status == "SKIPPED" and drop_explanations.get(p.repo_id) %}
             {% set d = drop_explanations[p.repo_id] %}
             <div><strong>{{ d.summary }}</strong></div>
             <div style="color:var(--muted);font-size:0.78rem;">{{ d.stage_label }} · {{ d.raw_reason }}</div>
+            {% if p.one_line_pitch %}
+            <div style="margin-top:4px;">{{ p.one_line_pitch }}</div>
+            {% endif %}
           {% else %}
             {{ p.one_line_pitch or p.drop_reason or "-" }}
           {% endif %}

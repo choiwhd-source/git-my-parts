@@ -1352,3 +1352,107 @@ def test_dashboard_and_detail_show_real_review_reason(tmp_path: Path) -> None:
             assert resp.status_code == 200
             assert "스킬 보안 정적 진단 고위험 경고" in resp.text
             assert "&lt; 60%" not in resp.text
+
+
+def test_web_manual_summary_tracking_and_sort(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "manual_sort.db")
+    db.initialize()
+
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/auto-top",
+            url="https://github.com/o/auto-top",
+            status="ANALYZED",
+            scores=RubricScores(total_score=4.95),
+            one_line_pitch="High score auto analyzed",
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/skipped-plain",
+            url="https://github.com/o/skipped-plain",
+            status="SKIPPED",
+            drop_stage="STAGE_3_DECISION",
+            drop_reason="is_valuable_prob(0.40) < 0.70",
+            is_valuable_prob=0.40,
+            scores=RubricScores(total_score=2.50),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/skipped-target",
+            url="https://github.com/o/skipped-target",
+            status="SKIPPED",
+            drop_stage="STAGE_3_DECISION",
+            drop_reason="is_valuable_prob(0.45) < 0.70",
+            is_valuable_prob=0.45,
+            scores=RubricScores(total_score=2.80),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/rescue-target",
+            url="https://github.com/o/rescue-target",
+            status="PENDING",
+            scores=RubricScores(total_score=3.10),
+        )
+    )
+
+    class FakeAnalyzer:
+        async def resummarize(self, repo_id: str) -> PartRecord:
+            cur = db.get_part(repo_id)
+            assert cur is not None
+            updated = cur.model_copy(update={"one_line_pitch": f"Manual summary for {repo_id}"})
+            db.upsert_part(updated)
+            return updated
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=FakeAnalyzer(),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/parts/o/skipped-target/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r1.status_code == 303
+        r2 = client.post("/parts/o/auto-top/resummarize", headers=headers, follow_redirects=False)
+        assert r2.status_code == 303
+        r3 = client.post("/parts/o/rescue-target/rescue", headers=headers, follow_redirects=False)
+        assert r3.status_code == 303
+
+        # Deterministic ordering timestamps
+        with db.write_tx() as conn:
+            conn.execute(
+                "UPDATE parts_catalog SET manual_summarized_at = ? WHERE repo_id = ?",
+                ("2026-11-27 10:00:00", "o/skipped-target"),
+            )
+            conn.execute(
+                "UPDATE parts_catalog SET manual_summarized_at = ? WHERE repo_id = ?",
+                ("2026-11-27 11:00:00", "o/auto-top"),
+            )
+            conn.execute(
+                "UPDATE parts_catalog SET manual_summarized_at = ? WHERE repo_id = ?",
+                ("2026-11-27 12:00:00", "o/rescue-target"),
+            )
+
+        assert db.get_part("o/skipped-target").manual_summarized_at is not None  # type: ignore[union-attr]
+        assert db.get_part("o/auto-top").manual_summarized_at is not None  # type: ignore[union-attr]
+        assert db.get_part("o/rescue-target").manual_summarized_at is not None  # type: ignore[union-attr]
+
+        dash = client.get("/?sort=manual_summary", headers=headers)
+        assert dash.status_code == 200
+        assert 'value="manual_summary"' in dash.text
+        pos_rescue = dash.text.index("o/rescue-target")
+        pos_auto = dash.text.index("o/auto-top")
+        pos_skipped_target = dash.text.index("o/skipped-target")
+        pos_skipped_plain = dash.text.index("o/skipped-plain")
+        assert pos_rescue < pos_auto < pos_skipped_target < pos_skipped_plain
+
+        skipped_dash = client.get("/?status=SKIPPED&sort=manual_summary", headers=headers)
+        assert skipped_dash.status_code == 200
+        assert "Manual summary for o/skipped-target" in skipped_dash.text
+        assert "수동 요약" in skipped_dash.text

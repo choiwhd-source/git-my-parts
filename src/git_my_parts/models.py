@@ -551,6 +551,7 @@ class PartRecord(_FrozenModel):
     retry_count: int = Field(default=0, ge=0)
     next_retry_at: str | None = None
     error_message: str = ""
+    manual_summarized_at: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 

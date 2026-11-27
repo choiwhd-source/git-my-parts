@@ -29,6 +29,14 @@ _SORT_ORDER_SQL: dict[str, str] = {
     "added": "created_at DESC, LOWER(repo_id) ASC",
     "added_asc": "created_at ASC, LOWER(repo_id) ASC",
     "recent": "updated_at DESC, created_at DESC, LOWER(repo_id) ASC",
+    "manual_summary": (
+        "CASE "
+        "WHEN manual_summarized_at IS NOT NULL THEN 0 "
+        "WHEN status IN ('SKIPPED', 'PENDING') AND TRIM(COALESCE(one_line_pitch, '')) != '' THEN 1 "
+        "ELSE 2 END ASC, "
+        "COALESCE(manual_summarized_at, updated_at) DESC, "
+        "updated_at DESC, LOWER(repo_id) ASC"
+    ),
     "stars": "stars DESC, total_score DESC, LOWER(repo_id) ASC",
     "stars_asc": "stars ASC, total_score ASC, LOWER(repo_id) ASC",
     "usage": "COALESCE(user_rating, 0) DESC, use_count DESC, total_score DESC, LOWER(repo_id) ASC",
@@ -94,6 +102,16 @@ class CatalogDB:
                 conn.execute(
                     "ALTER TABLE parts_catalog ADD COLUMN skill_audit_json TEXT DEFAULT ''"
                 )
+            if "manual_summarized_at" not in cols:
+                conn.execute(
+                    "ALTER TABLE parts_catalog "
+                    "ADD COLUMN manual_summarized_at TIMESTAMP DEFAULT NULL"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parts_manual_summarized_at "
+                "ON parts_catalog(manual_summarized_at DESC) "
+                "WHERE manual_summarized_at IS NOT NULL"
+            )
         with self.write_tx() as conn:
             for key, value in DEFAULT_SYSTEM_CONFIG.items():
                 conn.execute(
@@ -146,7 +164,7 @@ class CatalogDB:
                     drop_stage, drop_reason, use_count, last_used_at,
                     user_rating, adoption_status, analyzed_by,
                     is_provisional, needs_review, skill_audit_json, retry_count, next_retry_at,
-                    error_message, updated_at
+                    error_message, manual_summarized_at, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -160,7 +178,7 @@ class CatalogDB:
                     ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?, ?,
-                    ?, CURRENT_TIMESTAMP
+                    ?, ?, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT(repo_id) DO UPDATE SET
                     url = excluded.url,
@@ -212,6 +230,9 @@ class CatalogDB:
                     retry_count = excluded.retry_count,
                     next_retry_at = excluded.next_retry_at,
                     error_message = excluded.error_message,
+                    manual_summarized_at = COALESCE(
+                        excluded.manual_summarized_at, parts_catalog.manual_summarized_at
+                    ),
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -265,6 +286,7 @@ class CatalogDB:
                     record.retry_count,
                     record.next_retry_at,
                     record.error_message,
+                    record.manual_summarized_at,
                 ),
             )
             conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (record.repo_id,))
@@ -307,6 +329,20 @@ class CatalogDB:
                 UPDATE parts_catalog
                 SET use_count = use_count + 1,
                     last_used_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE repo_id = ?
+                """,
+                (repo_id,),
+            )
+            return cur.rowcount > 0
+
+    def mark_manual_summarized(self, repo_id: str) -> bool:
+        """Record manual AI summary generation/regeneration timestamp for sorting."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE parts_catalog
+                SET manual_summarized_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE repo_id = ?
                 """,
@@ -975,6 +1011,9 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
         retry_count=row["retry_count"],
         next_retry_at=row["next_retry_at"],
         error_message=row["error_message"],
+        manual_summarized_at=(
+            row["manual_summarized_at"] if "manual_summarized_at" in row.keys() else None
+        ),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

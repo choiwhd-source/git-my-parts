@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     retry_count INTEGER DEFAULT 0,             -- 일시적 네트워크/5xx 오류 재시도 횟수 (최대 3회 후 FAILED)
     next_retry_at TIMESTAMP DEFAULT NULL,      -- 지수 백오프 기반 다음 재시도 시각
     error_message TEXT DEFAULT '',
+    manual_summarized_at TIMESTAMP DEFAULT NULL, -- 웹 UI에서 사용자가 직접 AI 요약 (재)생성을 실행한 최근 시각
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -105,6 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_parts_use_count ON parts_catalog(use_count DESC) 
 CREATE INDEX IF NOT EXISTS idx_parts_provisional ON parts_catalog(is_provisional) WHERE is_provisional = 1;
 CREATE INDEX IF NOT EXISTS idx_parts_created_at ON parts_catalog(created_at DESC, LOWER(repo_id));
 CREATE INDEX IF NOT EXISTS idx_parts_updated_at ON parts_catalog(updated_at DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_parts_manual_summarized_at ON parts_catalog(manual_summarized_at DESC) WHERE manual_summarized_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_parts_stars ON parts_catalog(stars DESC, total_score DESC);
 CREATE INDEX IF NOT EXISTS idx_parts_needs_review ON parts_catalog(needs_review) WHERE needs_review = 1;
 ```

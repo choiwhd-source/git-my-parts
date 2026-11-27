@@ -901,6 +901,7 @@ def create_web_app(
         db.upsert_part(promoted)
         if service.manual_analyzer is not None and hasattr(service.manual_analyzer, "resummarize"):
             await service.manual_analyzer.resummarize(repo_id)
+            db.mark_manual_summarized(repo_id)
         return RedirectResponse(url=f"/parts/{repo_id}?notice=rescued", status_code=303)
 
     @app.post("/parts/{repo_id:path}/resummarize")
@@ -908,6 +909,7 @@ def create_web_app(
         if service.manual_analyzer is None or not hasattr(service.manual_analyzer, "resummarize"):
             raise HTTPException(status_code=501, detail="Resummarize requires GEMINI_API_KEY")
         await service.manual_analyzer.resummarize(repo_id)
+        db.mark_manual_summarized(repo_id)
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
     @app.post("/parts/{repo_id:path}/exclude")

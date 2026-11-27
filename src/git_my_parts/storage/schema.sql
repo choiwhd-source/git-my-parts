@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     retry_count INTEGER DEFAULT 0,
     next_retry_at TIMESTAMP DEFAULT NULL,
     error_message TEXT DEFAULT '',
+    manual_summarized_at TIMESTAMP DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
