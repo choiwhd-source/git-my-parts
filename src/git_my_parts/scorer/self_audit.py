@@ -61,7 +61,7 @@ def collect_audit_metrics(db: CatalogDB) -> AuditMetrics:
         kw_rows = conn.execute(
             """
             SELECT repo_topics_json FROM missed_viral_logs
-            WHERE miss_category = 'KEYWORD_BLIND_SPOT'
+            WHERE miss_category = 'KEYWORD_BLIND_SPOT' AND status = 'OPEN'
             """
         ).fetchall()
         for row in kw_rows:
@@ -80,6 +80,7 @@ def collect_audit_metrics(db: CatalogDB) -> AuditMetrics:
             SELECT miss_category, COUNT(*) AS cnt
             FROM missed_viral_logs
             WHERE miss_category IN ('STAGE_2_FALSE_NEGATIVE', 'STAGE_3_FALSE_NEGATIVE')
+              AND status = 'OPEN'
             GROUP BY miss_category
             """
         ).fetchall()

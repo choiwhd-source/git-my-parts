@@ -120,6 +120,7 @@ _STAGE2_REASON_MAP: dict[str, str] = {
 
 DEFAULT_VALUABLE_THRESHOLD_PCT = 70
 _DROP_THRESHOLD_RE = re.compile(r"<\s*([0-9]+(?:\.[0-9]+)?)")
+_NON_EN_KO_RE = re.compile(r"non_en_ko_dominant\((desc|readme)_ratio=([0-9.]+),foreign=(\d+)\)")
 
 
 def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
@@ -151,19 +152,36 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
         }
 
     if stage == "STAGE_2_STATIC":
-        summary = _STAGE2_REASON_MAP.get(
-            raw_reason,
-            f"2단계 정적 필터에서 제외되었습니다 ({raw_reason or '기준 미달'}).",
-        )
-        if raw_reason == "below_min_stars":
-            bullets.append(
-                f"현재 스타 {part.static_metrics.stars:,}개로 수집 최소 기준을 넘지 못했습니다."
+        if raw_reason.startswith("non_en_ko_dominant"):
+            summary = "영어·한국어 본문 점유율 기준 미달 (70% 미만)"
+            lang_match = _NON_EN_KO_RE.search(raw_reason)
+            if lang_match is not None:
+                scope, ratio_str, foreign_str = lang_match.groups()
+                scope_label = "저장소 설명(description)" if scope == "desc" else "README 본문"
+                pct = round(float(ratio_str) * 100)
+                bullets.append(
+                    f"{scope_label}의 영어·한국어 점유율이 {pct}%로 기준(70%) 미만이며 "
+                    f"비타겟 외국어 문자가 {foreign_str}자 감지되었습니다."
+                )
+            else:
+                bullets.append(
+                    "저장소 설명 또는 README 본문의 영어·한국어 점유율이 "
+                    "70% 미만으로 자동 제외되었습니다."
+                )
+        else:
+            summary = _STAGE2_REASON_MAP.get(
+                raw_reason,
+                f"2단계 정적 필터에서 제외되었습니다 ({raw_reason or '기준 미달'}).",
             )
-        elif raw_reason == "awesome_link_list":
-            bullets.append(
-                "독립 부품이 아닌 링크 모음집(Seed List)으로 분류되어 "
-                "설정 페이지의 Awesome 씨앗 목록에 자동 편입되었습니다."
-            )
+            if raw_reason == "below_min_stars":
+                bullets.append(
+                    f"현재 스타 {part.static_metrics.stars:,}개로 수집 최소 기준을 넘지 못했습니다."
+                )
+            elif raw_reason == "awesome_link_list":
+                bullets.append(
+                    "독립 부품이 아닌 링크 모음집(Seed List)으로 분류되어 "
+                    "설정 페이지의 Awesome 씨앗 목록에 자동 편입되었습니다."
+                )
         return {
             "stage_label": "2단계 정적 필터 (0토큰)",
             "summary": summary,
@@ -614,7 +632,14 @@ def create_web_app(
         return templates.TemplateResponse(request, "audit.html", {"report": report})
 
     @app.get("/settings", response_class=HTMLResponse)
-    async def settings_page(request: Request, harvest_notice: str = "") -> Response:
+    async def settings_page(
+        request: Request,
+        harvest_notice: str = "",
+        missed_status: str = "OPEN",
+    ) -> Response:
+        normalized_missed_status = missed_status.upper()
+        if normalized_missed_status not in {"OPEN", "RESOLVED", "ALL"}:
+            normalized_missed_status = "OPEN"
         raw_configs = db.list_all_config()
         grouped: dict[str, list[dict[str, object]]] = {}
         for spec in SYSTEM_CONFIG_SPECS:
@@ -639,10 +664,41 @@ def create_web_app(
                 "custom_configs": custom_configs,
                 "keywords": db.list_all_keywords(),
                 "awesome_seeds": db.list_all_awesome_seeds(),
-                "missed_logs": db.list_missed_viral_logs(limit=50),
+                "missed_logs": db.list_missed_viral_logs(
+                    limit=50, status=normalized_missed_status
+                ),
+                "missed_status": normalized_missed_status,
+                "missed_counts": db.count_missed_viral_logs(),
                 "harvest_notice": harvest_notice,
             },
         )
+
+    @app.post("/settings/missed/{log_id}/resolve")
+    async def resolve_missed_log(
+        log_id: int,
+        note: str = Form(""),
+        missed_status: str = Form("OPEN"),
+    ) -> Response:
+        db.resolve_missed_viral_log(log_id, note=note)
+        target_status = (
+            missed_status.upper()
+            if missed_status.upper() in {"OPEN", "RESOLVED", "ALL"}
+            else "OPEN"
+        )
+        return RedirectResponse(url=f"/settings?missed_status={target_status}", status_code=303)
+
+    @app.post("/settings/missed/{log_id}/reopen")
+    async def reopen_missed_log(
+        log_id: int,
+        missed_status: str = Form("RESOLVED"),
+    ) -> Response:
+        db.reopen_missed_viral_log(log_id)
+        target_status = (
+            missed_status.upper()
+            if missed_status.upper() in {"OPEN", "RESOLVED", "ALL"}
+            else "RESOLVED"
+        )
+        return RedirectResponse(url=f"/settings?missed_status={target_status}", status_code=303)
 
     @app.post("/settings/seeds")
     async def add_seed(

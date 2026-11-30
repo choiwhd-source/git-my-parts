@@ -116,6 +116,9 @@ CREATE TABLE IF NOT EXISTS missed_viral_logs (
     repo_topics_json TEXT DEFAULT '[]',
     stars_at_discovery INTEGER DEFAULT 0,
     recovered_total_score REAL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'RESOLVED')),
+    resolved_at TIMESTAMP DEFAULT NULL,
+    resolved_note TEXT DEFAULT '',
     reported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

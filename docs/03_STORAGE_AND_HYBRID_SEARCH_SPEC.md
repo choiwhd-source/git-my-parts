@@ -129,7 +129,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS parts_fts USING fts5(
 ```
 
 - **FTS5 동기화 무결성 규칙:** `parts_catalog`에 `ANALYZED` 레코드를 Upsert하거나 Self-Healing으로 재채점할 때는 반드시 동일 트랜잭션 내에서 `DELETE FROM parts_fts WHERE repo_id = ?` 후 `INSERT`를 수행하여 중복 행 누적을 방지한다.
-- **한국어 토크나이저 전략화:** `unicode61`은 공백/구두점 기반이므로 한국어 조사(예: `"파서를"`) 매칭에 한계가 있다. 기본값은 `unicode61` + 한/영 공백 정규화 키워드(`key_features`)를 사용하되, `KeywordRetriever` 전략 인터페이스를 통해 `trigram` 토크나이저와 `gmp eval --module search`에서 성능을 비교·교체할 수 있게 설계한다.
+- **한국어 토크나이저 전략화 & 공백·구분자 무감각 보정:** `unicode61`은 공백/구두점 기반이므로 한국어 조사(예: `"파서를"`)나 붙여쓰기/케밥·스네이크 케이스 표기 차이(`"bug hunter"` vs `"bughunter"`/`"bug-hunter"`/`"bug_hunter"`) 매칭에 한계가 있다. 기본값은 `unicode61` + 한/영 공백 정규화 키워드(`key_features`)를 사용하되, `Fts5KeywordRetriever`에서 공백·`-`·`_` 제거 소문자 정규화 매칭을 병행 보정하고 `KeywordRetriever` 전략 인터페이스를 통해 `trigram` 토크나이저와 `gmp eval --module search`에서 성능을 비교·교체할 수 있게 설계한다.
+- **무중단 SQLite WAL 스냅샷 백업:** 서비스 중단 없이 `VACUUM INTO`를 사용해 `data/backups/parts_catalog_YYYYMMDD.db` 스냅샷을 생성하고 최근 7일분만 롤링 보관한다 (`gmp backup` CLI 지원).
+- **대소문자 무감각 `repo_id` 정규화 & 중복 병합:** `parts_catalog` 조회(`get_part`) 및 적재(`upsert_part`) 시 `LOWER(repo_id) = LOWER(?)`로 기존 정규 `repo_id`를 우선 매칭하여 대소문자 표기 차이로 인한 중복 저장을 방지한다. 기존 DB에 대소문자 충돌 행이 남아 있을 경우 `CatalogDB.deduplicate_case_collisions()`로 0토큰 병합(`ANALYZED`/고득점 생존, `use_count` 합산, 참조 테이블 재연결, `parts_fts` 동기화)한다.
 
 ### 2.3 일일 할당량 및 작업 큐 추적 테이블 (`quota_usage`)
 Google AI Studio 모델별 일일 무료 할당량과 P0 예약제(20% 보호)를 정확히 통제하기 위한 카운터 테이블이다.
@@ -167,11 +169,15 @@ CREATE TABLE IF NOT EXISTS missed_viral_logs (
     repo_topics_json TEXT DEFAULT '[]',        -- 발견 당시 GitHub topics 배열 (신규 키워드 마이닝용)
     stars_at_discovery INTEGER DEFAULT 0,
     recovered_total_score REAL DEFAULT 0.0,    -- P0 강제 분석 완료 후 부여된 종합 점수
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'RESOLVED')),
+    resolved_at TIMESTAMP DEFAULT NULL,
+    resolved_note TEXT DEFAULT '',
     reported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_missed_category ON missed_viral_logs(miss_category);
 CREATE INDEX IF NOT EXISTS idx_missed_repo_id ON missed_viral_logs(repo_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_missed_status ON missed_viral_logs(status, id DESC);
 
 -- 2. 재배포 없는 동적 수집 키워드 관리 테이블
 CREATE TABLE IF NOT EXISTS dynamic_keywords (

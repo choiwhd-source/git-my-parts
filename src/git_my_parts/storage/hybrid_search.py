@@ -18,6 +18,11 @@ from git_my_parts.models import (
 from git_my_parts.storage.db import CatalogDB
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9\uac00-\ud7af_]+")
+_COMPACT_STRIP_RE = re.compile(r"[\s\-_/]+")
+
+
+def _compact_text(text: str) -> str:
+    return _COMPACT_STRIP_RE.sub("", text).lower()
 
 
 class _FrozenModel(BaseModel):
@@ -168,6 +173,23 @@ class Fts5KeywordRetriever:
         scores = {rid: 0.0 for rid in candidate_ids}
         for row in conn.execute(sql, [fts_expr, *candidate_ids]).fetchall():
             scores[str(row["repo_id"])] = normalize_bm25(float(row["raw_bm25"]), k=bm25_k)
+
+        # Delimiter-insensitive fallback (e.g. "bug hunter" <-> "bughunter" / "bug-hunter")
+        compact_query = _compact_text(query)
+        unmatched = [rid for rid in candidate_ids if scores.get(rid, 0.0) <= 0.0]
+        if len(compact_query) >= 4 and unmatched:
+            u_placeholders = ",".join("?" for _ in unmatched)
+            fallback_sql = (
+                "SELECT repo_id, one_line_pitch, problem_solved, key_features_json "
+                f"FROM parts_catalog WHERE repo_id IN ({u_placeholders})"
+            )
+            for row in conn.execute(fallback_sql, unmatched).fetchall():
+                haystack = _compact_text(
+                    f"{row['repo_id']} {row['one_line_pitch']} "
+                    f"{row['problem_solved']} {row['key_features_json']}"
+                )
+                if compact_query in haystack:
+                    scores[str(row["repo_id"])] = 0.65
         return scores
 
 

@@ -119,6 +119,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_parser.add_argument("--no-ai", action="store_true", help="Skip LLM advisory call")
     audit_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+
+    backup_parser = subparsers.add_parser(
+        "backup",
+        help="Create a non-blocking SQLite WAL snapshot via VACUUM INTO",
+    )
+    backup_parser.add_argument(
+        "--dir", default=None, help="Backup directory (default: data/backups)"
+    )
+    backup_parser.add_argument("--keep-days", type=int, default=7, help="Rolling retention days")
     return parser
 
 
@@ -294,6 +303,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("\n### Recommendations")
             for rec in report.recommendations:
                 print(f"- {rec}")
+        return 0
+
+    if args.command == "backup":
+        from pathlib import Path
+
+        settings = get_settings()
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        backup_dir = Path(args.dir) if args.dir else None
+        snap = db.backup_snapshot(backup_dir=backup_dir, keep_days=max(1, args.keep_days))
+        print(f"Backup snapshot created: {snap}")
         return 0
 
     return 0

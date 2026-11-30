@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from git_my_parts.models import (
@@ -112,6 +113,29 @@ class CatalogDB:
                 "ON parts_catalog(manual_summarized_at DESC) "
                 "WHERE manual_summarized_at IS NOT NULL"
             )
+            missed_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(missed_viral_logs)").fetchall()
+            }
+            if "status" not in missed_cols:
+                conn.execute(
+                    "ALTER TABLE missed_viral_logs "
+                    "ADD COLUMN status TEXT NOT NULL DEFAULT 'OPEN'"
+                )
+            if "resolved_at" not in missed_cols:
+                conn.execute(
+                    "ALTER TABLE missed_viral_logs "
+                    "ADD COLUMN resolved_at TIMESTAMP DEFAULT NULL"
+                )
+            if "resolved_note" not in missed_cols:
+                conn.execute(
+                    "ALTER TABLE missed_viral_logs "
+                    "ADD COLUMN resolved_note TEXT DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_missed_status "
+                "ON missed_viral_logs(status, id DESC)"
+            )
         with self.write_tx() as conn:
             for key, value in DEFAULT_SYSTEM_CONFIG.items():
                 conn.execute(
@@ -149,6 +173,14 @@ class CatalogDB:
             json.dumps(record.skill_audit, ensure_ascii=False) if record.skill_audit else ""
         )
         with self.write_tx() as conn:
+            existing_row = conn.execute(
+                "SELECT repo_id FROM parts_catalog WHERE LOWER(repo_id) = LOWER(?) "
+                "ORDER BY (repo_id = ?) DESC LIMIT 1",
+                (record.repo_id, record.repo_id),
+            ).fetchone()
+            canonical_repo_id = (
+                str(existing_row["repo_id"]) if existing_row is not None else record.repo_id
+            )
             conn.execute(
                 """
                 INSERT INTO parts_catalog (
@@ -236,7 +268,7 @@ class CatalogDB:
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
-                    record.repo_id,
+                    canonical_repo_id,
                     record.url,
                     record.default_branch,
                     record.source_track,
@@ -289,7 +321,7 @@ class CatalogDB:
                     record.manual_summarized_at,
                 ),
             )
-            conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (record.repo_id,))
+            conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (canonical_repo_id,))
             if record.status == "ANALYZED":
                 conn.execute(
                     """
@@ -299,7 +331,7 @@ class CatalogDB:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        record.repo_id,
+                        canonical_repo_id,
                         record.one_line_pitch,
                         record.problem_solved,
                         key_features_json,
@@ -311,15 +343,111 @@ class CatalogDB:
                 )
 
     def get_part(self, repo_id: str) -> PartRecord | None:
-        """Fetch a single PartRecord by repo_id, or None if not found."""
+        """Fetch a single PartRecord by repo_id (case-insensitive), or None if not found."""
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM parts_catalog WHERE repo_id = ?",
-                (repo_id,),
+                "SELECT * FROM parts_catalog WHERE LOWER(repo_id) = LOWER(?) "
+                "ORDER BY (repo_id = ?) DESC LIMIT 1",
+                (repo_id, repo_id),
             ).fetchone()
         if row is None:
             return None
         return _row_to_part(row)
+
+    def deduplicate_case_collisions(self) -> int:
+        """Merge legacy parts_catalog rows that differ only by repo_id casing."""
+        merged_count = 0
+        with self.write_tx() as conn:
+            dup_groups = conn.execute(
+                "SELECT LOWER(repo_id) AS lkey FROM parts_catalog "
+                "GROUP BY lkey HAVING COUNT(*) > 1"
+            ).fetchall()
+            for grp in dup_groups:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM parts_catalog
+                    WHERE LOWER(repo_id) = ?
+                    ORDER BY (status = 'ANALYZED') DESC,
+                             total_score DESC,
+                             use_count DESC,
+                             updated_at DESC,
+                             repo_id ASC
+                    """,
+                    (str(grp["lkey"]),),
+                ).fetchall()
+                if len(rows) < 2:
+                    continue
+                survivor = rows[0]
+                survivor_id = str(survivor["repo_id"])
+                total_uses = sum(int(r["use_count"] or 0) for r in rows)
+                user_rating = next(
+                    (r["user_rating"] for r in rows if r["user_rating"] is not None),
+                    None,
+                )
+                adoption_status = next(
+                    (r["adoption_status"] for r in rows if r["adoption_status"] is not None),
+                    None,
+                )
+                manual_summarized_at = next(
+                    (
+                        r["manual_summarized_at"]
+                        for r in rows
+                        if r["manual_summarized_at"] is not None
+                    ),
+                    None,
+                )
+                conn.execute(
+                    """
+                    UPDATE parts_catalog
+                    SET use_count = ?,
+                        user_rating = COALESCE(user_rating, ?),
+                        adoption_status = COALESCE(adoption_status, ?),
+                        manual_summarized_at = COALESCE(manual_summarized_at, ?),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE repo_id = ?
+                    """,
+                    (
+                        total_uses,
+                        user_rating,
+                        adoption_status,
+                        manual_summarized_at,
+                        survivor_id,
+                    ),
+                )
+                for dup in rows[1:]:
+                    dup_id = str(dup["repo_id"])
+                    conn.execute(
+                        "UPDATE part_reviews SET repo_id = ? WHERE repo_id = ?",
+                        (survivor_id, dup_id),
+                    )
+                    conn.execute(
+                        "UPDATE missed_viral_logs SET repo_id = ? WHERE repo_id = ?",
+                        (survivor_id, dup_id),
+                    )
+                    conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (dup_id,))
+                    conn.execute("DELETE FROM parts_catalog WHERE repo_id = ?", (dup_id,))
+                    merged_count += 1
+                conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (survivor_id,))
+                if str(survivor["status"]) == "ANALYZED":
+                    conn.execute(
+                        """
+                        INSERT INTO parts_fts (
+                            repo_id, one_line_pitch, problem_solved, key_features_json,
+                            component_type, taxonomy_l1, taxonomy_l2, main_language
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            survivor_id,
+                            survivor["one_line_pitch"],
+                            survivor["problem_solved"],
+                            survivor["key_features_json"],
+                            survivor["component_type"],
+                            survivor["taxonomy_l1"],
+                            survivor["taxonomy_l2"],
+                            survivor["main_language"],
+                        ),
+                    )
+        return merged_count
 
     def increment_use_count(self, repo_id: str) -> bool:
         """Increment use_count and update last_used_at; return True if row existed."""
@@ -410,11 +538,13 @@ class CatalogDB:
         )
 
     def log_missed_viral(self, log: MissedViralLog) -> int:
-        """Upsert a Why-Missed diagnostic entry idempotently by repo_id."""
+        """Upsert an OPEN Why-Missed diagnostic entry idempotently by repo_id."""
         topics_json = json.dumps(log.repo_topics, ensure_ascii=False)
         with self.write_tx() as conn:
             existing = conn.execute(
-                "SELECT id FROM missed_viral_logs WHERE repo_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id FROM missed_viral_logs "
+                "WHERE LOWER(repo_id) = LOWER(?) AND status = 'OPEN' "
+                "ORDER BY id DESC LIMIT 1",
                 (log.repo_id,),
             ).fetchone()
             if existing is not None:
@@ -720,31 +850,95 @@ class CatalogDB:
             )
             return cur.rowcount > 0
 
-    def list_missed_viral_logs(self, limit: int = 50) -> list[dict[str, object]]:
-        """Return recent entries from missed_viral_logs."""
+    def list_missed_viral_logs(
+        self,
+        limit: int = 50,
+        status: str | None = "OPEN",
+    ) -> list[dict[str, object]]:
+        """Return recent entries from missed_viral_logs filtered by status."""
+        where_clause = ""
+        params: list[object] = []
+        if status in ("OPEN", "RESOLVED"):
+            where_clause = "WHERE status = ?"
+            params.append(status)
+        params.append(limit)
         with self.connect() as conn:
             rows = conn.execute(
-                """
-                SELECT repo_id, url, miss_category, diagnostic_detail,
-                       stars_at_discovery, recovered_total_score, reported_at
+                f"""
+                SELECT id, repo_id, url, miss_category, diagnostic_detail,
+                       stars_at_discovery, recovered_total_score,
+                       status, resolved_at, resolved_note, reported_at
                 FROM missed_viral_logs
+                {where_clause}
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (limit,),
+                params,
             ).fetchall()
         return [
             {
+                "id": int(r["id"]),
                 "repo_id": str(r["repo_id"]),
                 "url": str(r["url"]),
                 "miss_category": str(r["miss_category"]),
                 "diagnostic_detail": str(r["diagnostic_detail"]),
                 "stars_at_discovery": int(r["stars_at_discovery"]),
                 "recovered_total_score": float(r["recovered_total_score"]),
+                "status": str(r["status"]),
+                "resolved_at": str(r["resolved_at"] or ""),
+                "resolved_note": str(r["resolved_note"] or ""),
                 "reported_at": str(r["reported_at"]),
             }
             for r in rows
         ]
+
+    def count_missed_viral_logs(self) -> dict[str, int]:
+        """Return OPEN/RESOLVED/ALL counts for missed_viral_logs."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END) AS open_cnt,
+                    SUM(CASE WHEN status = 'RESOLVED' THEN 1 ELSE 0 END) AS resolved_cnt,
+                    COUNT(*) AS total_cnt
+                FROM missed_viral_logs
+                """
+            ).fetchone()
+        return {
+            "OPEN": int(row["open_cnt"] or 0) if row else 0,
+            "RESOLVED": int(row["resolved_cnt"] or 0) if row else 0,
+            "ALL": int(row["total_cnt"] or 0) if row else 0,
+        }
+
+    def resolve_missed_viral_log(self, log_id: int, note: str = "") -> bool:
+        """Mark a missed_viral_logs entry as RESOLVED."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE missed_viral_logs
+                SET status = 'RESOLVED',
+                    resolved_at = CURRENT_TIMESTAMP,
+                    resolved_note = ?
+                WHERE id = ?
+                """,
+                (note.strip(), log_id),
+            )
+            return cur.rowcount > 0
+
+    def reopen_missed_viral_log(self, log_id: int) -> bool:
+        """Reopen a RESOLVED missed_viral_logs entry back to OPEN."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE missed_viral_logs
+                SET status = 'OPEN',
+                    resolved_at = NULL,
+                    resolved_note = ''
+                WHERE id = ?
+                """,
+                (log_id,),
+            )
+            return cur.rowcount > 0
 
     def add_part_review(self, review: PartReview) -> int:
         """Persist a part review and update cached user_rating/adoption_status."""
@@ -949,6 +1143,30 @@ class CatalogDB:
                     repo_id,
                 ),
             )
+
+    def backup_snapshot(
+        self,
+        backup_dir: Path | None = None,
+        keep_days: int = 7,
+    ) -> Path:
+        """Create a non-blocking SQLite WAL snapshot via VACUUM INTO and prune old files."""
+        target_dir = backup_dir or (self.db_path.parent / "backups")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        snapshot_path = target_dir / f"{self.db_path.stem}_{stamp}.db"
+        if snapshot_path.exists():
+            snapshot_path.unlink()
+
+        escaped = str(snapshot_path).replace("'", "''")
+        with self.connect() as conn:
+            conn.execute(f"VACUUM INTO '{escaped}'")
+
+        if keep_days > 0:
+            cutoff = (datetime.now(UTC) - timedelta(days=keep_days)).timestamp()
+            for old_file in target_dir.glob(f"{self.db_path.stem}_*.db"):
+                if old_file != snapshot_path and old_file.stat().st_mtime < cutoff:
+                    old_file.unlink(missing_ok=True)
+        return snapshot_path
 
 
 def _row_to_part(row: sqlite3.Row) -> PartRecord:

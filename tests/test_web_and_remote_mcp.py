@@ -1301,6 +1301,39 @@ def test_explain_drop_reason_uses_actual_threshold_from_drop_reason() -> None:
     assert fallback["summary"] == "AI 실무 가치 미달 (25% < 70%)"
 
 
+def test_explain_drop_reason_handles_non_en_ko_dominant() -> None:
+    readme_part = PartRecord(
+        repo_id="o/zh-readme",
+        url="https://github.com/o/zh-readme",
+        status="SKIPPED",
+        drop_stage="STAGE_2_STATIC",
+        drop_reason="non_en_ko_dominant(readme_ratio=0.12,foreign=84)",
+        static_metrics=StaticMetrics(stars=100),
+    )
+    info = explain_drop_reason(readme_part)
+    assert info is not None
+    assert "영어·한국어" in info["summary"]
+    assert "점유율" in info["summary"]
+    assert "README 본문" in info["bullets"][0]
+    assert "12%" in info["bullets"][0]
+    assert "84자" in info["bullets"][0]
+
+    desc_part = readme_part.model_copy(
+        update={"drop_reason": "non_en_ko_dominant(desc_ratio=0.20,foreign=15)"}
+    )
+    desc_info = explain_drop_reason(desc_part)
+    assert desc_info is not None
+    assert "저장소 설명(description)" in desc_info["bullets"][0]
+    assert "20%" in desc_info["bullets"][0]
+    assert "15자" in desc_info["bullets"][0]
+
+    bare_part = readme_part.model_copy(update={"drop_reason": "non_en_ko_dominant"})
+    bare_info = explain_drop_reason(bare_part)
+    assert bare_info is not None
+    assert "영어·한국어" in bare_info["summary"]
+    assert len(bare_info["bullets"]) == 1
+
+
 def _review_part(
     *, needs_review: bool, confidence: float, high_risk: bool = False
 ) -> PartRecord:
@@ -1456,3 +1489,54 @@ def test_web_manual_summary_tracking_and_sort(tmp_path: Path) -> None:
         assert skipped_dash.status_code == 200
         assert "Manual summary for o/skipped-target" in skipped_dash.text
         assert "수동 요약" in skipped_dash.text
+
+
+def test_settings_missed_logs_resolve_and_filter(tmp_path: Path) -> None:
+    from git_my_parts.models import MissedViralLog
+
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    log_id = db.log_missed_viral(
+        MissedViralLog(
+            repo_id="o/missed-ui",
+            url="https://github.com/o/missed-ui",
+            miss_category="KEYWORD_BLIND_SPOT",
+            diagnostic_detail="Missing topic: ui-test",
+            stars_at_discovery=2500,
+        )
+    )
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        r_open = client.get("/settings", headers=headers)
+        assert r_open.status_code == 200
+        assert "o/missed-ui" in r_open.text
+
+        r_res = client.post(
+            f"/settings/missed/{log_id}/resolve",
+            headers=headers,
+            data={"note": "fixed"},
+            follow_redirects=False,
+        )
+        assert r_res.status_code == 303
+
+        r_open_after = client.get("/settings", headers=headers)
+        assert "o/missed-ui" not in r_open_after.text
+
+        r_resolved = client.get("/settings?missed_status=RESOLVED", headers=headers)
+        assert r_resolved.status_code == 200
+        assert "o/missed-ui" in r_resolved.text
+        assert "다시 열기" in r_resolved.text
+
+        r_reopen = client.post(
+            f"/settings/missed/{log_id}/reopen",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert r_reopen.status_code == 303
+        assert "o/missed-ui" in client.get("/settings", headers=headers).text

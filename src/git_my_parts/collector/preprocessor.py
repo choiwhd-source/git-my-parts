@@ -15,6 +15,9 @@ SMALL_REPO_AUTO_LIMIT = 3
 MIN_DIET_README_CHARS = 200
 MAX_DIET_README_CHARS = 9000
 AWESOME_EXTERNAL_DENSITY_THRESHOLD = 0.60
+TARGET_LANG_MIN_RATIO = 0.70
+FOREIGN_CHAR_MIN_DESC = 10
+FOREIGN_CHAR_MIN_README = 50
 DEFAULT_MIN_STARS = 2000
 NICHE_MIN_STARS = 1000
 NICHE_TOPICS: frozenset[str] = frozenset(
@@ -397,6 +400,59 @@ def _is_cjk_duplicate_block(block: str) -> bool:
     return cjk_count >= 6 and (cjk_count / max(1, len(stripped))) >= 0.15
 
 
+_UNCLOSED_FENCE_RE = re.compile(r"```[\s\S]*?(?:```|$)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_MD_LINK_URL_RE = re.compile(r"\[([^\]]*)\]\([^)]+\)")
+_RAW_URL_RE = re.compile(r"https?://\S+")
+_EN_KO_CHAR_RE = re.compile(r"[A-Za-z\uac00-\ud7af]")
+_FOREIGN_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\u0400-\u04ff\u0600-\u06ff]")
+
+
+def _strip_non_prose(text: str) -> str:
+    """Strip code fences (including unclosed trailing fences), inline code, URLs, and HTML."""
+    cleaned = _UNCLOSED_FENCE_RE.sub(" ", text)
+    cleaned = _INLINE_CODE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_URL_RE.sub(r"\1", cleaned)
+    cleaned = _RAW_URL_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _evaluate_prose_language(text: str, *, min_foreign: int) -> tuple[bool, float, int]:
+    prose = _strip_non_prose(text)
+    en_ko = len(_EN_KO_CHAR_RE.findall(prose))
+    foreign = len(_FOREIGN_CHAR_RE.findall(prose))
+    total = en_ko + foreign
+    if total == 0 or foreign < min_foreign:
+        return True, 1.0, foreign
+    ratio = en_ko / total
+    return ratio >= TARGET_LANG_MIN_RATIO, ratio, foreign
+
+
+def check_language_dominance(
+    readme_text: str,
+    *,
+    description: str = "",
+) -> tuple[bool, str]:
+    """Ensure English/Korean prose dominance (>=70%) when non-target scripts exceed safe margins."""
+    if description.strip():
+        desc_ok, desc_ratio, desc_foreign = _evaluate_prose_language(
+            description, min_foreign=FOREIGN_CHAR_MIN_DESC
+        )
+        if not desc_ok:
+            return False, f"non_en_ko_dominant(desc_ratio={desc_ratio:.2f},foreign={desc_foreign})"
+
+    readme_ok, readme_ratio, readme_foreign = _evaluate_prose_language(
+        readme_text, min_foreign=FOREIGN_CHAR_MIN_README
+    )
+    if not readme_ok:
+        return (
+            False,
+            f"non_en_ko_dominant(readme_ratio={readme_ratio:.2f},foreign={readme_foreign})",
+        )
+    return True, ""
+
+
 def extract_dependency_weight(
     manifest_name: str | None,
     manifest_content: str | None,
@@ -641,6 +697,16 @@ def preprocess_repository(
         )
 
     cleaned_readme = diet_readme(readme_text)
+    lang_target = cleaned_readme if cleaned_readme else readme_text
+    lang_ok, lang_reason = check_language_dominance(lang_target, description=description)
+    if not lang_ok and source_track != "manual":
+        return PreprocessResult(
+            repo_id=repo_id,
+            dropped=True,
+            drop_reason=lang_reason,
+            diet_readme_text=cleaned_readme,
+            static_metrics=base_static_metrics,
+        )
     if len(cleaned_readme) < MIN_DIET_README_CHARS and source_track != "manual":
         return PreprocessResult(
             repo_id=repo_id,

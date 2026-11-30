@@ -500,3 +500,91 @@ def test_manual_summarized_at_migration_preservation_and_sort(tmp_path: Path) ->
         "o/legacy-skipped-sum",
         "o/plain-analyzed",
     ]
+
+
+def test_repo_id_case_insensitive_get_and_upsert(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    db.upsert_part(_make_part(repo_id="Owner/Repo", status="ANALYZED"))
+    assert db.increment_use_count("Owner/Repo") is True
+
+    # Upserting with different casing must update the existing canonical row
+    db.upsert_part(
+        _make_part(repo_id="owner/repo", status="ANALYZED").model_copy(
+            update={"one_line_pitch": "Updated via lowercase"}
+        )
+    )
+    with db.connect() as conn:
+        cnt = conn.execute("SELECT COUNT(*) FROM parts_catalog").fetchone()[0]
+    assert cnt == 1
+
+    loaded = db.get_part("OWNER/REPO")
+    assert loaded is not None
+    assert loaded.repo_id == "Owner/Repo"
+    assert loaded.one_line_pitch == "Updated via lowercase"
+    assert loaded.use_count == 1
+
+
+def test_deduplicate_case_collisions_merges_legacy_duplicates(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    with db.write_tx() as conn:
+        conn.execute(
+            """
+            INSERT INTO parts_catalog (
+                repo_id, url, source_track, priority, status, use_count, total_score
+            ) VALUES (?, ?, 'trend', 'P1', 'PENDING', 1, 2.0)
+            """,
+            ("Foo/Bar", "https://github.com/Foo/Bar"),
+        )
+        conn.execute(
+            """
+            INSERT INTO parts_catalog (
+                repo_id, url, source_track, priority, status, use_count, total_score,
+                one_line_pitch
+            ) VALUES (?, ?, 'trend', 'P1', 'ANALYZED', 2, 4.3, 'Canonical pitch')
+            """,
+            ("foo/bar", "https://github.com/foo/bar"),
+        )
+
+    merged = db.deduplicate_case_collisions()
+    assert merged == 1
+    with db.connect() as conn:
+        rows = conn.execute("SELECT repo_id, status, use_count FROM parts_catalog").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["repo_id"] == "foo/bar"
+    assert rows[0]["status"] == "ANALYZED"
+    assert rows[0]["use_count"] == 3
+
+
+def test_missed_viral_logs_open_resolved_lifecycle(tmp_path: Path) -> None:
+    from git_my_parts.models import MissedViralLog
+    from git_my_parts.scorer.self_audit import collect_audit_metrics
+
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    log_id = db.log_missed_viral(
+        MissedViralLog(
+            repo_id="o/missed-tool",
+            url="https://github.com/o/missed-tool",
+            miss_category="KEYWORD_BLIND_SPOT",
+            diagnostic_detail="Missing topic: spec-kit",
+            repo_topics=["spec-kit-new"],
+            stars_at_discovery=3500,
+        )
+    )
+    assert len(db.list_missed_viral_logs(status="OPEN")) == 1
+    assert collect_audit_metrics(db).keyword_blind_spots[0]["keyword"] == "spec-kit-new"
+
+    assert db.resolve_missed_viral_log(log_id, note="added keyword") is True
+    assert db.list_missed_viral_logs(status="OPEN") == []
+    resolved = db.list_missed_viral_logs(status="RESOLVED")
+    assert len(resolved) == 1
+    assert resolved[0]["resolved_note"] == "added keyword"
+    assert collect_audit_metrics(db).keyword_blind_spots == []
+
+    assert db.reopen_missed_viral_log(log_id) is True
+    assert len(db.list_missed_viral_logs(status="OPEN")) == 1

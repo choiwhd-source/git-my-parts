@@ -34,6 +34,7 @@ sudo cp deploy/gmp-crawl.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now gmp-server.service gmp-crawl.timer
 ```
+- `gmp-crawl.service`는 일일 수집·복구 완료 후 `gmp backup --keep-days 7`을 자동 실행하여 `data/backups/` 아래에 무중단 SQLite WAL 스냅샷을 7일분 롤링 보관합니다.
 
 ## 5. 접속 및 IDE 원격 MCP 연결
 - **Web 관리 콘솔:** `http://<tailscale-ip>:8765/` (`GMP_MCP_BEARER_TOKEN`으로 로그인)

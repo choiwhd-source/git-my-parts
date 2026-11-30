@@ -180,20 +180,45 @@
 </div>
 
 <div class="panel">
-  <h3 style="margin-top:0;">누락 원인 오답노트 (missed_viral_logs)</h3>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+    <h3 style="margin:0;">누락 원인 오답노트 (missed_viral_logs)</h3>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:13px;">
+      <a href="/settings?missed_status=OPEN" style="padding:4px 10px;border-radius:6px;border:1px solid var(--border);{{ 'font-weight:700;background:var(--card-bg);' if missed_status == 'OPEN' else '' }}">미해결 ({{ missed_counts.OPEN }})</a>
+      <a href="/settings?missed_status=RESOLVED" style="padding:4px 10px;border-radius:6px;border:1px solid var(--border);{{ 'font-weight:700;background:var(--card-bg);' if missed_status == 'RESOLVED' else '' }}">해결 완료 ({{ missed_counts.RESOLVED }})</a>
+      <a href="/settings?missed_status=ALL" style="padding:4px 10px;border-radius:6px;border:1px solid var(--border);{{ 'font-weight:700;background:var(--card-bg);' if missed_status == 'ALL' else '' }}">전체 ({{ missed_counts.ALL }})</a>
+    </div>
+  </div>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Repo</th><th>Category</th><th>Stars</th><th>Detail</th></tr></thead>
+    <thead><tr><th>Repo</th><th>Category</th><th>Stars</th><th>Detail</th><th>상태 / 조치</th></tr></thead>
     <tbody>
       {% for log in missed_logs %}
       <tr>
         <td><a href="{{ log.url }}" target="_blank">{{ log.repo_id }}</a></td>
         <td><code>{{ log.miss_category }}</code></td>
         <td>{{ log.stars_at_discovery }}</td>
-        <td>{{ log.diagnostic_detail }}</td>
+        <td>
+          {{ log.diagnostic_detail }}
+          {% if log.status == 'RESOLVED' and log.resolved_note %}
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">조치 메모: {{ log.resolved_note }}</div>
+          {% endif %}
+        </td>
+        <td>
+          {% if log.status == 'OPEN' %}
+          <form method="post" action="/settings/missed/{{ log.id }}/resolve" style="display:flex;gap:4px;align-items:center;">
+            <input type="hidden" name="missed_status" value="{{ missed_status }}" />
+            <button type="submit" class="secondary">해결 완료</button>
+          </form>
+          {% else %}
+          <form method="post" action="/settings/missed/{{ log.id }}/reopen" style="display:flex;gap:4px;align-items:center;">
+            <input type="hidden" name="missed_status" value="{{ missed_status }}" />
+            <button type="submit" class="secondary">다시 열기</button>
+          </form>
+          {% endif %}
+        </td>
       </tr>
       {% else %}
-      <tr><td colspan="4" style="color:var(--muted);">기록된 오답노트가 없습니다.</td></tr>
+      <tr><td colspan="5" style="color:var(--muted);">해당 상태의 오답노트가 없습니다.</td></tr>
       {% endfor %}
     </tbody>
   </table>
