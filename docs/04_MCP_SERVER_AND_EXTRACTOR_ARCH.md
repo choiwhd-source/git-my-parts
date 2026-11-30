@@ -156,13 +156,13 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 - **저자원 원칙:** 무거운 SPA 빌드/Node 서버 없이 `FastAPI + Jinja2 + HTMX` 서버 사이드 렌더링으로 추가 메모리 30~50MB 이내에서 동작한다.
 - **인증 보호:** 관리자 비밀번호/토큰 기반 세션 쿠키(또는 Basic/Bearer 인증)로 외부 무단 수정 차단.
 - **핵심 관리 기능:**
-  1. **카탈로그 열람·필터·페이지네이션·반응형 UI:** 상단 6개 클릭형 컴팩트 KPI 카드(`전체`, `ANALYZED`, `PENDING`, `SKIPPED`, `EXCLUDED`, `검토 필요` — 바이올렛 `--review` 강조 및 재클릭 토글 해제/`필터 초기화` 지원), `status`/`needs_review`/`source`/`component_type`/`min_stars`별 조회, **페이지 단위 조회(`page`, `per_page` 25/50/100 + 범위 클램핑)** 및 **추가일(`created_at`) 기준 정렬(`added`, `added_asc`, `LOWER(repo_id)` 타이브레이커)** 지원. 모바일(`<= 768px`)에서는 카탈로그 테이블을 카드형 스택으로 전환하고 상세·설정·자가진단 테이블에 `.table-wrap` 가로 스크롤 및 `16px` 입력창(iOS 자동 줌 방지)을 적용한다.
+  1. **카탈로그 열람·필터·페이지네이션·반응형 UI:** 상단 영문 메뉴(`Parts`, `Audit`, `Settings`) 및 6개 클릭형 컴팩트 KPI 카드(`ALL`, `ANALYZED`, `REVIEW`, `PENDING`, `SKIPPED`, `EXCLUDED` — `--review` 강조 및 재클릭 토글 해제/`Reset` 지원), `status`/`needs_review`/`source`/`component_type`/`org_tier`/`org_brand`/`min_stars`별 조회, 조건부 1줄 공식 빅테크 브랜드 칩 바(데스크톱 `flex-wrap`, 모바일 숨김 스크롤바 + 활성 칩 중앙 자동 복원) 및 소셜 출처 배지(`HN`, `r/...`, `Lobsters`) 지원. 기본 정렬은 **추가일 최신순(`added`)**이며 `page`/`per_page`(25/50/100) 페이지네이션, 모바일 카드형 스택, `.table-wrap` 및 `16px` 입력창을 적용한다.
   2. **부품 수정·보완·정리:** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`, `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`, `SKIPPED ↔ ANALYZED` 상태 전환, 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **상세 페이지 `Analyzed By` 정식 채점/임시 폴백 배지·스킬 호환/보안 정적 진단 카드(`skill_audit`: 0~100점·호환 하네스·보안 경고) 및 분석 진행 중(`in_progress`)·한도 초과(`rate_limited`)·외부 오류(`error`) 안전 배너**, **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
   3. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석, `missed_viral_logs`는 동일 `repo_id` 중복 없이 최신 상태로 멱등 갱신) 및 누적 이력 확인. URL 형식이 아닌 일반 키워드 입력 시 대시보드 검색(`/?q=...`)으로 자동 유도한다.
-  4. **동적 설정·키워드 관리:** `SYSTEM_CONFIG_SPECS` 기반 4대 그룹(수집 게이트 · AI 가치/검토 · 팩트 채점 공식 · 검색/중복) 구조화 설정 UI(한글 설명, 허용 범위 검증, 원클릭 `[기본값]` 복원) 및 `dynamic_keywords` 웹 편집.
+  4. **4탭 구조화 설정 콘솔 (`/settings?tab=sources|keywords|scoring|missed`):** `Sources`(Awesome 씨앗 + Reddit 서브레딧 전용 태그 칩 추가/삭제), `Keywords`(`dynamic_keywords` + `blocked_keywords`), `Scoring & Gates`(`SYSTEM_CONFIG_SPECS` 수치/선택형 설정만 통일 폭 유지), `Missed Logs`(`OPEN`/`RESOLVED`/`ALL` 상태 분리 및 원클릭 해결/복원) 4탭으로 분리 운영한다.
 
 ### 4.3 Oracle VPS 무인 운영 (`deploy/`)
-- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp heal --pending-limit 40` 분리 실행으로 크롤링 일시 실패가 일일 힐링을 차단하지 않으며(유휴 시간 RAM 점유 0), `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
+- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp heal --pending-limit 40; rc=$?; gmp backup --keep-days 7 || true; exit $rc` 구조로 크롤링 일시 실패 시에도 일일 힐링과 무중단 SQLite WAL 스냅샷 백업(`data/backups/`, 7일 롤링)이 독립 실행되며, `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
 - `gmp-mcp.service` (`MemoryMax=300M`) & `gmp-web.service` (`MemoryMax=250M`): SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
 
 ---
