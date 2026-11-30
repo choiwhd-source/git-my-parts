@@ -15,6 +15,11 @@ from git_my_parts.scorer.decision_scorer import (
 )
 from git_my_parts.storage.db import CatalogDB
 
+TAXONOMY_UNDERPOPULATED_MAX = 2
+TAXONOMY_OVERPOPULATED_MIN = 35
+TAXONOMY_OVERPOPULATED_SHARE = 0.25
+TAXONOMY_OVERPOPULATED_MIN_SAMPLE = 10
+
 
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -28,6 +33,7 @@ class AuditMetrics(_FrozenModel):
     keyword_blind_spots: list[dict[str, Any]] = Field(default_factory=list)
     false_negative_counts: dict[str, int] = Field(default_factory=dict)
     taxonomy_coverage: list[dict[str, Any]] = Field(default_factory=list)
+    unmapped_taxonomy_count: int = 0
     usage_roi_profile: dict[str, dict[str, float]] = Field(default_factory=dict)
     feedback_tag_counts: dict[str, int] = Field(default_factory=dict)
 
@@ -102,16 +108,28 @@ def collect_audit_metrics(db: CatalogDB) -> AuditMetrics:
             str(r["taxonomy_l2"]): (int(r["cnt"]), int(r["high_cnt"] or 0))
             for r in tax_rows
         }
-        taxonomy_coverage = [
-            {
-                "taxonomy_l2": code,
-                "taxonomy_l1": TAXONOMY_L2_TO_L1[code],
-                "label": TAXONOMY_L2_LABELS[code],
-                "analyzed_count": tax_map.get(code, (0, 0))[0],
-                "high_score_count": tax_map.get(code, (0, 0))[1],
-            }
-            for code in TAXONOMY_L2_TO_L1
-        ]
+        total_for_share = sum(cnt for cnt, _ in tax_map.values())
+        unmapped_taxonomy_count = sum(
+            cnt for code, (cnt, _) in tax_map.items() if code not in TAXONOMY_L2_TO_L1
+        )
+        taxonomy_coverage = []
+        for code in TAXONOMY_L2_TO_L1:
+            cnt, high_cnt = tax_map.get(code, (0, 0))
+            dist_status, share_pct, action_hint = _classify_taxonomy_distribution(
+                cnt, total_for_share
+            )
+            taxonomy_coverage.append(
+                {
+                    "taxonomy_l2": code,
+                    "taxonomy_l1": TAXONOMY_L2_TO_L1[code],
+                    "label": TAXONOMY_L2_LABELS[code],
+                    "analyzed_count": cnt,
+                    "high_score_count": high_cnt,
+                    "share_pct": share_pct,
+                    "distribution_status": dist_status,
+                    "action_hint": action_hint,
+                }
+            )
 
         # 4. Usage ROI profile (used or highly rated ADOPTED vs overall ANALYZED)
         analyzed_rows = conn.execute(
@@ -152,9 +170,24 @@ def collect_audit_metrics(db: CatalogDB) -> AuditMetrics:
         keyword_blind_spots=blind_spots,
         false_negative_counts=fn_counts,
         taxonomy_coverage=taxonomy_coverage,
+        unmapped_taxonomy_count=unmapped_taxonomy_count,
         usage_roi_profile={"overall_avg": overall_avg, "used_avg": used_avg},
         feedback_tag_counts=dict(tag_counts),
     )
+
+
+def _classify_taxonomy_distribution(cnt: int, total_analyzed: int) -> tuple[str, float, str]:
+    share_pct = round((cnt / total_analyzed) * 100.0, 1) if total_analyzed > 0 else 0.0
+    if cnt == 0:
+        return "EMPTY", share_pct, "수집 공백 (키워드 보강)"
+    if cnt >= TAXONOMY_OVERPOPULATED_MIN or (
+        total_analyzed >= TAXONOMY_OVERPOPULATED_MIN_SAMPLE
+        and (cnt / total_analyzed) >= TAXONOMY_OVERPOPULATED_SHARE
+    ):
+        return "OVERPOPULATED", share_pct, "과밀집 (세분화 검토)"
+    if cnt <= TAXONOMY_UNDERPOPULATED_MAX:
+        return "UNDERPOPULATED", share_pct, "과소 (통폐합·보강 검토)"
+    return "BALANCED", share_pct, "적정"
 
 
 def _avg_rubric_profile(rows: list[Any]) -> dict[str, float]:
@@ -184,6 +217,34 @@ def deterministic_fallback_recommendations(metrics: AuditMetrics) -> list[str]:
     if empty_cats:
         recs.append(
             f"미수집 분류 공백 {len(empty_cats)}개 (예: {', '.join(empty_cats[:3])})"
+        )
+
+    over_cats = [
+        c["label"]
+        for c in metrics.taxonomy_coverage
+        if c.get("distribution_status") == "OVERPOPULATED"
+    ]
+    if over_cats:
+        recs.append(
+            f"소분류 과밀집 {len(over_cats)}개({', '.join(over_cats[:3])}): "
+            "세부 기능 단위로 소분류 분할(Split)을 검토하세요."
+        )
+
+    under_cats = [
+        c["label"]
+        for c in metrics.taxonomy_coverage
+        if c.get("distribution_status") == "UNDERPOPULATED"
+    ]
+    if under_cats and metrics.total_analyzed >= 20:
+        recs.append(
+            f"과소 소분류(1~2건) {len(under_cats)}개: "
+            "인접 분류 통폐합(Merge) 또는 시드 키워드 보강을 검토하세요."
+        )
+
+    if metrics.unmapped_taxonomy_count > 0:
+        recs.append(
+            f"표준 21개 소분류 외 미분류(Unmapped) {metrics.unmapped_taxonomy_count}건 감지: "
+            "분류 매핑 정비를 권장합니다."
         )
 
     if metrics.used_or_adopted_count > 0:

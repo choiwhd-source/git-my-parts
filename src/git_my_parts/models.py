@@ -216,8 +216,8 @@ TAXONOMY_L2_LABELS: dict[str, str] = {
     "local_llm.edge_embedded_ai": "엣지/임베디드 AI",
     "ai_coding_dev.coding_agent_cli": "코딩 에이전트/CLI",
     "ai_coding_dev.planning_spec_sdd": "기획·설계·스펙 주도 개발 (PRD/SDD/Architecture)",
-    "ai_coding_dev.codebase_analysis": "코드베이스 분석/리팩토링",
-    "ai_coding_dev.test_debug_auto": "테스트/디버깅 자동화",
+    "ai_coding_dev.codebase_analysis": "코드베이스 인덱싱·아키텍처 분석·리팩토링",
+    "ai_coding_dev.test_debug_auto": "테스트·디버깅·코드리뷰·정적분석 자동화",
     "ai_coding_dev.embedded_hw_assist": "임베디드/하드웨어 개발 보조",
     "agent_mcp_skill.mcp_server_client": "MCP 서버/클라이언트",
     "agent_mcp_skill.orchestration": "에이전트 오케스트레이션",
@@ -229,7 +229,7 @@ TAXONOMY_L2_LABELS: dict[str, str] = {
     "ui_game_creative.multimodal_media": "멀티모달(음성/이미지/비디오)",
     "data_rag_utility.doc_pdf_parsing": "문서/PDF 파싱",
     "data_rag_utility.web_crawl_browser": "웹 크롤링/브라우저 제어",
-    "data_rag_utility.memory_vector_search": "메모리/벡터 검색",
+    "data_rag_utility.memory_vector_search": "에이전트 메모리·RAG·벡터/하이브리드 검색",
     "data_rag_utility.eval_observability": "평가(Eval)/관측성(Observability)",
 }
 

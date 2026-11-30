@@ -67,10 +67,25 @@
 </div>
 
 <div class="panel">
-  <h3 style="margin-top:0;">21개 소분류(Taxonomy L2) 커버리지</h3>
+  {% set bal_cnt = report.metrics.taxonomy_coverage | selectattr("distribution_status", "equalto", "BALANCED") | list | length %}
+  {% set over_cnt = report.metrics.taxonomy_coverage | selectattr("distribution_status", "equalto", "OVERPOPULATED") | list | length %}
+  {% set under_cnt = report.metrics.taxonomy_coverage | selectattr("distribution_status", "equalto", "UNDERPOPULATED") | list | length %}
+  {% set empty_cnt = report.metrics.taxonomy_coverage | selectattr("distribution_status", "equalto", "EMPTY") | list | length %}
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+    <h3 style="margin:0;">21개 소분류(Taxonomy L2) 커버리지 · 분포 진단</h3>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.84rem;color:var(--muted);">
+      <span>적정 <strong style="color:var(--ok);">{{ bal_cnt }}</strong></span>
+      <span>과밀집 <strong style="color:var(--bad);">{{ over_cnt }}</strong></span>
+      <span>과소(1~2건) <strong style="color:var(--warn);">{{ under_cnt }}</strong></span>
+      <span>공백(0건) <strong>{{ empty_cnt }}</strong></span>
+      {% if report.metrics.unmapped_taxonomy_count > 0 %}
+      <span>미분류 <strong style="color:var(--bad);">{{ report.metrics.unmapped_taxonomy_count }}</strong></span>
+      {% endif %}
+    </div>
+  </div>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>L1</th><th>L2 코드</th><th>라벨</th><th>분석 건수</th><th>고득점(≥4.0)</th></tr></thead>
+    <thead><tr><th>L1</th><th>L2 코드</th><th>라벨</th><th>분석 건수</th><th>비중</th><th>고득점(≥4.0)</th><th>분포 진단</th></tr></thead>
     <tbody>
       {% for c in report.metrics.taxonomy_coverage %}
       <tr>
@@ -78,7 +93,16 @@
         <td><code>{{ c.taxonomy_l2 }}</code></td>
         <td>{{ c.label }}</td>
         <td>{{ c.analyzed_count }}</td>
+        <td style="min-width:90px;">
+          <div>{{ "%.1f"|format(c.share_pct) }}%</div>
+          <div style="height:4px;background:rgba(148,163,184,0.2);border-radius:2px;margin-top:3px;">
+            <div style="height:4px;border-radius:2px;width:{{ [c.share_pct * 2, 100] | min }}%;background:{{ 'var(--bad)' if c.distribution_status == 'OVERPOPULATED' else ('var(--warn)' if c.distribution_status == 'UNDERPOPULATED' else 'var(--ok)') }};"></div>
+          </div>
+        </td>
         <td>{{ c.high_score_count }}</td>
+        <td style="font-size:0.84rem;color:{{ 'var(--bad)' if c.distribution_status == 'OVERPOPULATED' else ('var(--warn)' if c.distribution_status == 'UNDERPOPULATED' else ('var(--ok)' if c.distribution_status == 'BALANCED' else 'var(--muted)')) }};">
+          {{ c.action_hint }}
+        </td>
       </tr>
       {% endfor %}
     </tbody>

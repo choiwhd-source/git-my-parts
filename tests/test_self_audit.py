@@ -157,3 +157,63 @@ def test_web_audit_page_renders_metrics(tmp_path: Path) -> None:
         assert resp.status_code == 200
         assert "a2a" in resp.text
         assert "context-engineering" in resp.text
+
+
+def test_taxonomy_distribution_diagnosis_detects_overpopulated_and_underpopulated(
+    tmp_path: Path,
+) -> None:
+    from git_my_parts.scorer.self_audit import deterministic_fallback_recommendations
+
+    db = CatalogDB(tmp_path / "dist.db")
+    db.initialize()
+    for i in range(10):
+        db.upsert_part(
+            PartRecord(
+                repo_id=f"o/mcp-{i}",
+                url=f"https://github.com/o/mcp-{i}",
+                status="ANALYZED",
+                taxonomy_l1="Agent_MCP_Skill",
+                taxonomy_l2="agent_mcp_skill.mcp_server_client",
+                scores=RubricScores(total_score=4.2),
+            )
+        )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/sdd-1",
+            url="https://github.com/o/sdd-1",
+            status="ANALYZED",
+            taxonomy_l1="AI_Coding_Dev",
+            taxonomy_l2="ai_coding_dev.planning_spec_sdd",
+            scores=RubricScores(total_score=4.1),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/unmapped-1",
+            url="https://github.com/o/unmapped-1",
+            status="ANALYZED",
+            taxonomy_l1="AI_Coding_Dev",
+            taxonomy_l2="legacy.unknown",
+            scores=RubricScores(total_score=3.8),
+        )
+    )
+
+    metrics = collect_audit_metrics(db)
+    cov_by_code = {c["taxonomy_l2"]: c for c in metrics.taxonomy_coverage}
+    mcp_cov = cov_by_code["agent_mcp_skill.mcp_server_client"]
+    assert mcp_cov["distribution_status"] == "OVERPOPULATED"
+    assert mcp_cov["share_pct"] > 25.0
+    assert cov_by_code["ai_coding_dev.planning_spec_sdd"]["distribution_status"] == "UNDERPOPULATED"
+    assert metrics.unmapped_taxonomy_count == 1
+
+    recs = deterministic_fallback_recommendations(metrics)
+    assert any("과밀집" in r and "분할" in r for r in recs)
+    assert any("미분류" in r for r in recs)
+
+    service = PartsMcpService(db=db, fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")))
+    app = create_web_app(db=db, service=service, bearer_token="")
+    with TestClient(app) as client:
+        resp = client.get("/audit")
+        assert resp.status_code == 200
+        assert "비중" in resp.text
+        assert "과밀집" in resp.text
