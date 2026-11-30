@@ -104,6 +104,8 @@
                 <option value="{{ ch }}" {% if item.current_value == ch %}selected{% endif %}>{{ ch }}</option>
                 {% endfor %}
               </select>
+              {% elif s.value_type == "text" %}
+              <input name="config_value" type="text" value="{{ item.current_value }}" style="min-width:240px;padding:5px 8px;" required />
               {% else %}
               <input name="config_value" type="number" step="{{ '1' if s.value_type == 'int' else 'any' }}" min="{{ s.min_val }}" max="{{ s.max_val }}" value="{{ item.current_value }}" style="width:105px;padding:5px 8px;" required />
               {% endif %}

@@ -117,6 +117,10 @@ class CatalogDB:
                     "ALTER TABLE parts_catalog "
                     "ADD COLUMN manual_summarized_at TIMESTAMP DEFAULT NULL"
                 )
+            if "community_source" not in cols:
+                conn.execute(
+                    "ALTER TABLE parts_catalog ADD COLUMN community_source TEXT DEFAULT ''"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_parts_manual_summarized_at "
                 "ON parts_catalog(manual_summarized_at DESC) "
@@ -205,7 +209,7 @@ class CatalogDB:
                     drop_stage, drop_reason, use_count, last_used_at,
                     user_rating, adoption_status, analyzed_by,
                     is_provisional, needs_review, skill_audit_json, retry_count, next_retry_at,
-                    error_message, manual_summarized_at, updated_at
+                    error_message, manual_summarized_at, community_source, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -219,7 +223,7 @@ class CatalogDB:
                     ?, ?, ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?, ?,
-                    ?, ?, CURRENT_TIMESTAMP
+                    ?, ?, ?, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT(repo_id) DO UPDATE SET
                     url = excluded.url,
@@ -274,6 +278,10 @@ class CatalogDB:
                     manual_summarized_at = COALESCE(
                         excluded.manual_summarized_at, parts_catalog.manual_summarized_at
                     ),
+                    community_source = CASE
+                        WHEN excluded.community_source != '' THEN excluded.community_source
+                        ELSE parts_catalog.community_source
+                    END,
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -328,6 +336,7 @@ class CatalogDB:
                     record.next_retry_at,
                     record.error_message,
                     record.manual_summarized_at,
+                    record.community_source,
                 ),
             )
             conn.execute("DELETE FROM parts_fts WHERE repo_id = ?", (canonical_repo_id,))
@@ -1366,6 +1375,9 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
         error_message=row["error_message"],
         manual_summarized_at=(
             row["manual_summarized_at"] if "manual_summarized_at" in row.keys() else None
+        ),
+        community_source=(
+            str(row["community_source"] or "") if "community_source" in row.keys() else ""
         ),
         created_at=row["created_at"],
         updated_at=row["updated_at"],

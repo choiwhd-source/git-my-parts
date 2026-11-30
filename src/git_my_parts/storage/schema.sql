@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     next_retry_at TIMESTAMP DEFAULT NULL,
     error_message TEXT DEFAULT '',
     manual_summarized_at TIMESTAMP DEFAULT NULL,
+    community_source TEXT DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

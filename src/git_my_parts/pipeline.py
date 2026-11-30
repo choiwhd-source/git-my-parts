@@ -28,7 +28,7 @@ from git_my_parts.collector.trending import (
     compute_rate_limit_wait_seconds,
     is_github_rate_limit_response,
 )
-from git_my_parts.models import PartRecord, Priority, SourceTrack
+from git_my_parts.models import COMMUNITY_MIN_STARS, PartRecord, Priority, SourceTrack
 from git_my_parts.scorer.decision_scorer import (
     FLASH_LITE_MODEL_FALLBACK_CHAIN,
     FLASH_MODEL_FALLBACK_CHAIN,
@@ -275,15 +275,23 @@ class RepoPipeline:
             is_niche = bool(topics_lower & NICHE_TOPICS) or any(
                 t in desc_lower for t in NICHE_TOPICS
             )
+            existing_part = self.db.get_part(repo_id)
+            community_source = existing_part.community_source if existing_part else ""
             min_stars = 0
             if source_track != "manual":
-                min_stars = int(
-                    self.db.get_config("gate.min_stars.niche", str(NICHE_MIN_STARS))
-                    or NICHE_MIN_STARS
-                    if is_niche
-                    else self.db.get_config("gate.min_stars.default", str(DEFAULT_MIN_STARS))
-                    or DEFAULT_MIN_STARS
-                )
+                if community_source:
+                    min_stars = int(
+                        self.db.get_config("gate.min_stars.community", str(COMMUNITY_MIN_STARS))
+                        or COMMUNITY_MIN_STARS
+                    )
+                else:
+                    min_stars = int(
+                        self.db.get_config("gate.min_stars.niche", str(NICHE_MIN_STARS))
+                        or NICHE_MIN_STARS
+                        if is_niche
+                        else self.db.get_config("gate.min_stars.default", str(DEFAULT_MIN_STARS))
+                        or DEFAULT_MIN_STARS
+                    )
 
             raw_paths = [e.path for e in bundle["entries"]]
             has_changelog = any(
@@ -331,6 +339,7 @@ class RepoPipeline:
                     static_metrics=pre.static_metrics,
                     drop_stage="STAGE_2_STATIC",
                     drop_reason=pre.drop_reason,
+                    community_source=community_source,
                 )
                 self.db.upsert_part(skipped)
                 logger.info(
@@ -448,6 +457,7 @@ class RepoPipeline:
                 is_provisional=outcome.is_provisional,
                 needs_review=outcome.needs_review or skill_audit_report.has_high_risk_security,
                 skill_audit=skill_audit_dict,
+                community_source=community_source,
             )
             self.db.upsert_part(record)
             if record.status == "ANALYZED" and record.embedding_blob is not None:

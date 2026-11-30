@@ -23,6 +23,17 @@
   - 단일 쿼리 결과가 GitHub Search API 상한(1,000건)에 근접하면 `created:`/`pushed:` 날짜 구간을 분할해 누락 없이 수집한다.
 - **우선순위:** `P1`
 
+### Track 1b: 커뮤니티 바이럴 발굴기 (`CommunityCollector`, 키리스 3대 소스)
+- **목적:** GitHub 검색 쿼리에 잡히기 전 개발자 커뮤니티에서 막 화제가 된 오픈소스 부품을 선포착하여 `PENDING (P1)` 큐에 적재한다.
+- **3대 무인증(Keyless) 수집 소스 (1GB VPS 안전 · `httpx` 경량 호출):**
+  1. **Hacker News (Algolia API):** `hn.algolia.com/api/v1/search_by_date` (`tags=story`, `query=github.com`, 최근 7일, `points >= 30` 또는 `Show HN` `points >= 20`, 관심 키워드 매칭).
+  2. **Reddit (Arctic Shift 공개 API):** `arctic-shift.photon-reddit.com/api/posts/search` (차단된 `reddit.com/*.json` 대체). 대상 서브레딧은 `system_config`의 `community.subreddits`로 동적 관리하며, 422/타임아웃 시 해당 서브레딧만 격리 스킵한다.
+  3. **Lobste.rs:** `lobste.rs/hottest.json` (개발자 큐레이션 피드, 관심 키워드 매칭).
+- **URL 정규화 & 라운드로빈 & 전용 게이트:**
+  - `/blob/...`, `/issues/...`, `.git` 및 비저장소 경로(`/topics`, `/orgs` 등)를 0토큰 제거해 `owner/repo`로 정규화한다.
+  - 소스·서브레딧별 버킷을 라운드로빈으로 합쳐 특정 커뮤니티 독점을 방지한다.
+  - `community_source` 컬럼(`HN 180pts`, `r/LocalLLaMA 95↑`, `Lobsters 42↑`)을 기록하며, 초기 바이럴 보호를 위해 `gate.min_stars.community = 300` (최근 90일 커밋, 비아카이브·비포크)을 적용한다.
+
 ### Track 2: 검증된 명작(Evergreen) 수집기 (매주 일요일 03:00 KST)
 - **목적:** 예전부터 검증되었고 현재도 활발히 유지보수되는 핵심 오픈소스 및 실무 기획/설계 방법론 확보
 - **GitHub Search API 쿼리 예시 (실행일 기준 동적 상대 기간 `TODAY - 180d` 적용):**

@@ -294,7 +294,7 @@ class ConfigFieldSpec(_FrozenModel):
     group: str
     label: str
     description: str
-    value_type: Literal["int", "float", "choice"]
+    value_type: Literal["int", "float", "choice", "text"]
     default: str
     min_val: float | None = None
     max_val: float | None = None
@@ -321,6 +321,28 @@ SYSTEM_CONFIG_SPECS: tuple[ConfigFieldSpec, ...] = (
         default="1000",
         min_val=0,
         max_val=50000,
+    ),
+    ConfigFieldSpec(
+        key="gate.min_stars.community",
+        group="수집 게이트",
+        label="커뮤니티 발굴 최소 스타",
+        description="HN·Reddit·Lobsters 발굴 시 최소 스타 기준",
+        value_type="int",
+        default="300",
+        min_val=50,
+        max_val=5000,
+    ),
+    ConfigFieldSpec(
+        key="community.subreddits",
+        group="수집 게이트",
+        label="수집 Reddit 서브레딧",
+        description="쉼표(,)로 구분된 커뮤니티 수집 대상 서브레딧 목록",
+        value_type="text",
+        default=(
+            "ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,"
+            "LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,"
+            "embedded,programming,selfhosted"
+        ),
     ),
     ConfigFieldSpec(
         key="threshold.is_valuable.default",
@@ -488,6 +510,10 @@ def validate_config_value(key: str, raw_value: str) -> str:
         if cleaned not in spec.choices:
             raise ValueError(f"Must be one of: {', '.join(spec.choices)}")
         return cleaned
+    if spec.value_type == "text":
+        if not cleaned:
+            raise ValueError("Value must not be empty")
+        return cleaned
     try:
         num = float(cleaned)
     except ValueError as exc:
@@ -578,6 +604,34 @@ DEFAULT_SEED_KEYWORDS: tuple[str, ...] = (
     "unity",
     "godot",
     "unreal",
+    "agent-harness",
+    "claude-plugins",
+    "gemini-cli",
+    "skill-md",
+    "agent-memory",
+    "prompt-compression",
+    "mcp-server",
+    "browser-automation",
+    "code-review",
+    "agent-observability",
+    "hardware-mcp",
+    "design-system",
+    "a2ui",
+    "pixel-art",
+    "game-assets",
+    "ui-generator",
+    "ocr",
+    "pdf-parser",
+    "vllm",
+    "ollama",
+    "inference-engine",
+)
+
+COMMUNITY_MIN_STARS = 300
+DEFAULT_COMMUNITY_SUBREDDITS = (
+    "ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,"
+    "LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,"
+    "embedded,programming,selfhosted"
 )
 
 DEFAULT_AWESOME_SEEDS: tuple[tuple[str, str, str, int], ...] = (
@@ -689,6 +743,7 @@ class PartRecord(_FrozenModel):
     next_retry_at: str | None = None
     error_message: str = ""
     manual_summarized_at: str | None = None
+    community_source: str = ""
     created_at: str | None = None
     updated_at: str | None = None
 

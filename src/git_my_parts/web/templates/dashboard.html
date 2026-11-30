@@ -149,6 +149,9 @@
           {% elif ot[0] == 'VERIFIED_TEAM' %}
             <span class="src-tag" style="background:rgba(167,139,250,0.14);color:#c4b5fd;border:1px solid rgba(167,139,250,0.3);">{{ ot[1] }}</span>
           {% endif %}
+          {% if p.community_source %}
+            <span class="src-tag" style="background:rgba(251,146,60,0.16);color:#fb923c;border:1px solid rgba(251,146,60,0.35);">{{ p.community_source }}</span>
+          {% endif %}
           <br/>
           <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>
         </td>

@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     next_retry_at TIMESTAMP DEFAULT NULL,      -- 지수 백오프 기반 다음 재시도 시각
     error_message TEXT DEFAULT '',
     manual_summarized_at TIMESTAMP DEFAULT NULL, -- 웹 UI에서 사용자가 직접 AI 요약 (재)생성을 실행한 최근 시각
+    community_source TEXT DEFAULT '',          -- 커뮤니티 발굴 출처 배지 (예: 'HN 180pts', 'r/LocalLLaMA 95↑')
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -212,6 +213,8 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
   - `threshold.is_valuable.Planning_Spec_Workflow` = `'0.60'` (Self-Audit 보정 대상)
   - `gate.min_stars.default` = `'2000'`
   - `gate.min_stars.niche` = `'1000'`
+  - `gate.min_stars.community` = `'300'`
+  - `community.subreddits` = `'ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,embedded,programming,selfhosted'`
   - `dedup.cosine_threshold` = `'0.90'`
   - `search.bm25_k` = `'2.0'`
   - `search.fusion_mode` = `'linear'` (`'linear'` | `'rrf'`)

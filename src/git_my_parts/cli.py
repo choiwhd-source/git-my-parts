@@ -13,6 +13,7 @@ from eval.runner import (
     evaluate_slicer,
     format_report_markdown,
 )
+from git_my_parts.collector.community import CommunityCollector
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import EvergreenCollector
 from git_my_parts.collector.migration import migrate_vault_seed
@@ -60,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     crawl_parser.add_argument(
         "--track",
-        choices=["trend", "evergreen", "all"],
+        choices=["trend", "evergreen", "community", "all"],
         default="all",
         help="Collection track to execute",
     )
@@ -199,6 +200,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.track in {"evergreen", "all"}:
             e_col = EvergreenCollector(db=db, github_token=settings.github_token)
             result["evergreen"] = asyncio.run(e_col.collect(limit=args.limit))
+        if args.track in {"community", "all"}:
+            c_col = CommunityCollector(db=db, github_token=settings.github_token)
+            c_limit = min(args.limit, 10) if args.track == "all" else args.limit
+            result["community"] = asyncio.run(c_col.collect(limit=c_limit))
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
