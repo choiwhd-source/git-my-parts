@@ -464,6 +464,7 @@ async def test_evergreen_collector_round_robin_fair_allocation(tmp_path: Path) -
     db.initialize()
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert int(request.url.params.get("per_page", "0")) >= 50
         q = request.url.params.get("q", "")
         idx = 0
         for i, needle in enumerate(

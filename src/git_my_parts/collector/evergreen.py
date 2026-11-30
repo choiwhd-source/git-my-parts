@@ -1,7 +1,6 @@
 """Track 2: Evergreen proven-masterpiece collector and Awesome repo link extractor."""
 
 import logging
-import math
 import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -18,6 +17,7 @@ from git_my_parts.models import PartRecord, StaticMetrics
 from git_my_parts.storage.db import CatalogDB
 
 _GITHUB_REPO_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+EVERGREEN_FETCH_PER_QUERY = 50  # GitHub Search API max is 100; 50 skips already-indexed top-10
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -312,7 +312,7 @@ class EvergreenCollector:
         if self.github_token:
             headers["Authorization"] = f"Bearer {self.github_token}"
 
-        per_query_fetch = min(20, max(5, math.ceil(limit / len(queries)) * 2))
+        per_query_fetch = max(EVERGREEN_FETCH_PER_QUERY, min(100, limit))
         buckets: list[list[dict[str, object]]] = []
         async with httpx.AsyncClient(
             timeout=15.0,
