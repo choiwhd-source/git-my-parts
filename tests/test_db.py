@@ -588,3 +588,26 @@ def test_missed_viral_logs_open_resolved_lifecycle(tmp_path: Path) -> None:
 
     assert db.reopen_missed_viral_log(log_id) is True
     assert len(db.list_missed_viral_logs(status="OPEN")) == 1
+
+
+def test_list_and_count_parts_delimiter_insensitive_query(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    db.upsert_part(
+        _make_part(repo_id="anthropics/claude-quickstarts", status="ANALYZED").model_copy(
+            update={"one_line_pitch": "Quickstart templates for Claude"}
+        )
+    )
+    db.upsert_part(
+        _make_part(repo_id="owner/bug_hunter", status="ANALYZED").model_copy(
+            update={"key_features": ["BugHunter"]}
+        )
+    )
+
+    assert db.count_parts(query="claude quickstarts") == 1
+    assert [p.repo_id for p in db.list_parts(query="claude quickstarts")] == [
+        "anthropics/claude-quickstarts"
+    ]
+    assert db.count_parts(query="claudequickstarts") == 1
+    assert db.count_parts(query="bug hunter") == 1

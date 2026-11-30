@@ -1,6 +1,7 @@
 """SQLite WAL catalog persistence layer with FTS5 synchronization."""
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,6 +23,11 @@ from git_my_parts.models import (
 from git_my_parts.scorer.summarizer import normalize_problem_solved
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+_COMPACT_QUERY_STRIP_RE = re.compile(r"[\s\-_/]+")
+
+
+def _sql_compact_expr(col: str) -> str:
+    return f"LOWER(REPLACE(REPLACE(REPLACE(REPLACE({col}, ' ', ''), '-', ''), '_', ''), '/', ''))"
 
 
 _SORT_ORDER_SQL: dict[str, str] = {
@@ -676,11 +682,21 @@ class CatalogDB:
             params.append(source_track)
         if query and query.strip():
             like = f"%{query.strip()}%"
-            clauses.append(
-                "(repo_id LIKE ? OR one_line_pitch LIKE ? OR problem_solved LIKE ? "
-                "OR key_features_json LIKE ?)"
-            )
-            params.extend([like, like, like, like])
+            search_clauses = [
+                "repo_id LIKE ?",
+                "one_line_pitch LIKE ?",
+                "problem_solved LIKE ?",
+                "key_features_json LIKE ?",
+            ]
+            search_params: list[object] = [like, like, like, like]
+            compact_q = _COMPACT_QUERY_STRIP_RE.sub("", query).lower()
+            if compact_q:
+                compact_like = f"%{compact_q}%"
+                for col in ("repo_id", "one_line_pitch", "problem_solved", "key_features_json"):
+                    search_clauses.append(f"{_sql_compact_expr(col)} LIKE ?")
+                    search_params.append(compact_like)
+            clauses.append(f"({' OR '.join(search_clauses)})")
+            params.extend(search_params)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where_sql, params
 
