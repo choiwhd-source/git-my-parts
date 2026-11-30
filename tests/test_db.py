@@ -193,7 +193,7 @@ def test_quota_missed_logs_config_and_keywords(tmp_path: Path) -> None:
             ("owner/missed-repo",),
         ).fetchone()[0]
     assert cnt == 1
-    logs = db.list_missed_viral_logs(limit=10)
+    logs = db.list_missed_viral_logs(limit=10, status="ALL")
     assert logs[0]["miss_category"] == "RECENT_VIRAL_TIMING"
     assert logs[0]["stars_at_discovery"] == 1200
 
@@ -642,3 +642,53 @@ def test_official_brand_filter_and_counts(tmp_path: Path) -> None:
         "google-gemini/gemini-cli",
         "ChromeDevTools/chrome-devtools-mcp",
     }
+
+
+def test_missed_viral_auto_resolves_non_actionable_and_on_keyword_add(tmp_path: Path) -> None:
+    from git_my_parts.models import MissedViralLog
+
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    db.log_missed_viral(
+        MissedViralLog(
+            repo_id="o/recent-timing",
+            url="https://github.com/o/recent-timing",
+            miss_category="RECENT_VIRAL_TIMING",
+            diagnostic_detail="Waiting for next batch",
+            stars_at_discovery=2500,
+        )
+    )
+    db.log_missed_viral(
+        MissedViralLog(
+            repo_id="o/low-star",
+            url="https://github.com/o/low-star",
+            miss_category="STAR_VELOCITY_SHORTFALL",
+            diagnostic_detail="Below min stars",
+            stars_at_discovery=120,
+        )
+    )
+    assert db.list_missed_viral_logs(status="OPEN") == []
+    resolved = db.list_missed_viral_logs(status="RESOLVED")
+    assert len(resolved) == 2
+    notes = {r["repo_id"]: r["resolved_note"] for r in resolved}
+    assert notes["o/recent-timing"] == "auto:normal_timing"
+    assert notes["o/low-star"] == "auto:star_gate_by_design"
+
+    db.log_missed_viral(
+        MissedViralLog(
+            repo_id="o/gemini-tool",
+            url="https://github.com/o/gemini-tool",
+            miss_category="KEYWORD_BLIND_SPOT",
+            diagnostic_detail="Missing topic: gemini-api",
+            repo_topics=["gemini-api"],
+            stars_at_discovery=4000,
+        )
+    )
+    assert len(db.list_missed_viral_logs(status="OPEN")) == 1
+
+    db.add_keyword("gemini-api", track_target="track1", source="manual")
+    assert db.list_missed_viral_logs(status="OPEN") == []
+    resolved_after = db.list_missed_viral_logs(status="RESOLVED")
+    hit = next(r for r in resolved_after if r["repo_id"] == "o/gemini-tool")
+    assert hit["resolved_note"] == "keyword_added:gemini-api"

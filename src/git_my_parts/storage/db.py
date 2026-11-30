@@ -27,6 +27,10 @@ from git_my_parts.scorer.summarizer import normalize_problem_solved
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _COMPACT_QUERY_STRIP_RE = re.compile(r"[\s\-_/]+")
+_AUTO_RESOLVED_MISS_NOTES: dict[str, str] = {
+    "RECENT_VIRAL_TIMING": "auto:normal_timing",
+    "STAR_VELOCITY_SHORTFALL": "auto:star_gate_by_design",
+}
 
 
 def _sql_compact_expr(col: str) -> str:
@@ -556,8 +560,10 @@ class CatalogDB:
         )
 
     def log_missed_viral(self, log: MissedViralLog) -> int:
-        """Upsert an OPEN Why-Missed diagnostic entry idempotently by repo_id."""
+        """Upsert a Why-Missed diagnostic entry; auto-resolve non-actionable timing/gate logs."""
         topics_json = json.dumps(log.repo_topics, ensure_ascii=False)
+        auto_note = _AUTO_RESOLVED_MISS_NOTES.get(log.miss_category)
+        target_status = "RESOLVED" if auto_note else "OPEN"
         with self.write_tx() as conn:
             existing = conn.execute(
                 "SELECT id FROM missed_viral_logs "
@@ -565,6 +571,13 @@ class CatalogDB:
                 "ORDER BY id DESC LIMIT 1",
                 (log.repo_id,),
             ).fetchone()
+            if existing is None and target_status == "RESOLVED":
+                existing = conn.execute(
+                    "SELECT id FROM missed_viral_logs "
+                    "WHERE LOWER(repo_id) = LOWER(?) AND status = 'RESOLVED' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (log.repo_id,),
+                ).fetchone()
             if existing is not None:
                 row_id = int(existing["id"])
                 conn.execute(
@@ -576,6 +589,9 @@ class CatalogDB:
                         repo_topics_json = ?,
                         stars_at_discovery = ?,
                         recovered_total_score = ?,
+                        status = ?,
+                        resolved_at = CASE WHEN ? = 'RESOLVED' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                        resolved_note = ?,
                         reported_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
@@ -586,6 +602,9 @@ class CatalogDB:
                         topics_json,
                         log.stars_at_discovery,
                         log.recovered_total_score,
+                        target_status,
+                        target_status,
+                        auto_note or "",
                         row_id,
                     ),
                 )
@@ -594,8 +613,13 @@ class CatalogDB:
                 """
                 INSERT INTO missed_viral_logs (
                     repo_id, url, miss_category, diagnostic_detail,
-                    repo_topics_json, stars_at_discovery, recovered_total_score
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    repo_topics_json, stars_at_discovery, recovered_total_score,
+                    status, resolved_at, resolved_note
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?,
+                    CASE WHEN ? = 'RESOLVED' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    ?
+                )
                 """,
                 (
                     log.repo_id,
@@ -605,6 +629,9 @@ class CatalogDB:
                     topics_json,
                     log.stars_at_discovery,
                     log.recovered_total_score,
+                    target_status,
+                    target_status,
+                    auto_note or "",
                 ),
             )
             return int(cur.lastrowid)
@@ -1153,7 +1180,8 @@ class CatalogDB:
         track_target: str = "track1",
         source: str = "manual",
     ) -> None:
-        """Insert or reactivate a dynamic collection keyword."""
+        """Insert or reactivate a dynamic collection keyword and resolve matching blind spots."""
+        norm_kw = keyword.strip().lower()
         with self.write_tx() as conn:
             conn.execute(
                 """
@@ -1166,6 +1194,27 @@ class CatalogDB:
                 """,
                 (keyword, track_target, source),
             )
+            if norm_kw:
+                open_rows = conn.execute(
+                    "SELECT id, repo_topics_json FROM missed_viral_logs "
+                    "WHERE status = 'OPEN' AND miss_category = 'KEYWORD_BLIND_SPOT'"
+                ).fetchall()
+                for row in open_rows:
+                    topics = [
+                        str(t).strip().lower()
+                        for t in json.loads(row["repo_topics_json"] or "[]")
+                    ]
+                    if norm_kw in topics:
+                        conn.execute(
+                            """
+                            UPDATE missed_viral_logs
+                            SET status = 'RESOLVED',
+                                resolved_at = CURRENT_TIMESTAMP,
+                                resolved_note = ?
+                            WHERE id = ?
+                            """,
+                            (f"keyword_added:{norm_kw}", int(row["id"])),
+                        )
 
     def list_all_awesome_seeds(self) -> list[dict[str, object]]:
         """Return all rows from awesome_seeds ordered by active status and repo_id."""
