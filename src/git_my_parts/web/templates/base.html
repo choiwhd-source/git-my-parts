@@ -45,6 +45,7 @@
     .field { margin-bottom: 12px; }
     .field label { display: block; color: var(--muted); font-size: 0.85rem; margin-bottom: 4px; }
     .field input, .field select, .field textarea { width: 100%; }
+    .official-brand-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.82rem; }
     @media (max-width: 960px) {
       .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
@@ -65,6 +66,8 @@
       .catalog-table tr { background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
       .catalog-table td { border-bottom: none; padding: 3px 0; max-width: none !important; word-break: break-word; }
       .catalog-table td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 58px; color: var(--muted); font-size: 0.78rem; font-weight: 600; margin-right: 6px; }
+      .official-brand-bar { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; padding-bottom: 4px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+      .official-brand-bar::-webkit-scrollbar { display: none; }
     }
   </style>
 </head>

@@ -1643,12 +1643,12 @@ def test_dashboard_official_brand_chip_bar_and_filtering(tmp_path: Path) -> None
     with TestClient(app) as client:
         r_default = client.get("/", headers=headers)
         assert r_default.status_code == 200
-        assert "official-brand-bar" not in r_default.text
+        assert '<div class="official-brand-bar">' not in r_default.text
         assert "org_brand=Google" in r_default.text
 
         r_off = client.get("/?org_tier=official", headers=headers)
         assert r_off.status_code == 200
-        assert "official-brand-bar" in r_off.text
+        assert '<div class="official-brand-bar">' in r_off.text
         assert "전체 공식 (3)" in r_off.text
         assert "Google (2)" in r_off.text
         assert "Anthropic (1)" in r_off.text

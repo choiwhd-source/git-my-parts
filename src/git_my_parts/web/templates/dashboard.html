@@ -79,11 +79,11 @@
     {% endif %}
   </form>
   {% if official_brand_counts %}
-  <div class="official-brand-bar" style="display:flex;gap:6px;align-items:center;overflow-x:auto;white-space:nowrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;">
+  <div class="official-brand-bar">
     <span style="color:var(--muted);flex-shrink:0;">공식 빅테크:</span>
     <a href="{{ brand_url('') }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if not org_brand else '' }}">전체 공식 ({{ official_total_count }})</a>
     {% for brand, cnt in official_brand_counts %}
-    <a href="{{ brand_url('' if org_brand == brand else brand) }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if org_brand == brand else '' }}">{{ brand }} ({{ cnt }})</a>
+    <a href="{{ brand_url('' if org_brand == brand else brand) }}"{% if org_brand == brand %} data-active="1"{% endif %} style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if org_brand == brand else '' }}">{{ brand }} ({{ cnt }})</a>
     {% endfor %}
   </div>
   {% endif %}
@@ -340,5 +340,10 @@ window.addEventListener("pageshow", function () {
     ab.textContent = ab.getAttribute("data-label") || "지금 AI 분석";
   });
 });
+
+var activeBrand = document.querySelector(".official-brand-bar a[data-active='1']");
+if (activeBrand && activeBrand.scrollIntoView) {
+  activeBrand.scrollIntoView({ behavior: "instant", inline: "center", block: "nearest" });
+}
 </script>
 {% endblock %}
