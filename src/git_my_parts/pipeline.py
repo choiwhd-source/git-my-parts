@@ -309,6 +309,7 @@ class RepoPipeline:
                 has_releases=has_changelog,
                 description=str(meta.get("description") or ""),
                 topics=[str(t) for t in meta.get("topics", [])],
+                blocked_keywords=self.db.list_active_blocked_keywords(),
             )
 
             if pre.dropped:

@@ -180,6 +180,41 @@
 </div>
 
 <div class="panel">
+  <h3 style="margin-top:0;">제외 키워드 (blocked_keywords · 0토큰 차단)</h3>
+  <form method="post" action="/settings/blocked-keywords" class="inline" style="margin-bottom:12px;">
+    <input name="keyword" placeholder="차단 키워드 (예: crypto, web3, gambling)" required />
+    <button type="submit">제외 키워드 추가</button>
+  </form>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Keyword</th><th>Source</th><th>Active</th><th>관리</th></tr></thead>
+    <tbody>
+      {% for bkw in blocked_keywords %}
+      <tr>
+        <td><code>{{ bkw.keyword }}</code></td>
+        <td>{{ bkw.added_source }}</td>
+        <td>{{ "ON" if bkw.is_active else "OFF" }}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <form method="post" action="/settings/blocked-keywords/{{ bkw.keyword }}/toggle">
+              <input type="hidden" name="is_active" value="{{ '0' if bkw.is_active else '1' }}" />
+              <button type="submit" class="secondary">{{ "비활성화" if bkw.is_active else "활성화" }}</button>
+            </form>
+            <form method="post" action="/settings/blocked-keywords/{{ bkw.keyword }}/delete">
+              <button type="submit" class="secondary">삭제</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" style="color:var(--muted);">등록된 제외 키워드가 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<div class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
     <h3 style="margin:0;">누락 원인 오답노트 (missed_viral_logs)</h3>
     <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:13px;">

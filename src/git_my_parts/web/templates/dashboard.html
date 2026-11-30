@@ -47,6 +47,12 @@
       <option value="trend" {% if source == "trend" %}selected{% endif %}>자동 · 트렌드</option>
       <option value="evergreen" {% if source == "evergreen" %}selected{% endif %}>자동 · 명작</option>
     </select>
+    <select name="org_tier" onchange="this.form.submit()">
+      <option value="">전체 주체</option>
+      <option value="official" {% if org_tier == "official" %}selected{% endif %}>공식/빅테크만</option>
+      <option value="official_or_verified" {% if org_tier == "official_or_verified" %}selected{% endif %}>공식 + 검증팀</option>
+      <option value="verified" {% if org_tier == "verified" %}selected{% endif %}>검증팀만</option>
+    </select>
     <select id="sort-select" name="sort" onchange="this.form.submit()">
       <option value="score" {% if sort == "score" %}selected{% endif %}>종합 점수 높은순</option>
       <option value="score_asc" {% if sort == "score_asc" %}selected{% endif %}>종합 점수 낮은순</option>
@@ -127,6 +133,12 @@
             <span class="src-tag auto">자동·트렌드</span>
           {% else %}
             <span class="src-tag auto">자동·명작</span>
+          {% endif %}
+          {% set ot = org_badges.get(p.repo_id, ('COMMUNITY', '')) %}
+          {% if ot[0] == 'ENTERPRISE_OFFICIAL' %}
+            <span class="src-tag" style="background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);">{{ ot[1] }} 공식</span>
+          {% elif ot[0] == 'VERIFIED_TEAM' %}
+            <span class="src-tag" style="background:rgba(167,139,250,0.14);color:#c4b5fd;border:1px solid rgba(167,139,250,0.3);">{{ ot[1] }}</span>
           {% endif %}
           <br/>
           <span style="color:var(--muted);font-size:0.8rem;">{{ p.static_metrics.main_language }} · {{ p.taxonomy_l2 or "-" }}</span>

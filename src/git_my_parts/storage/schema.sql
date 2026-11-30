@@ -133,6 +133,13 @@ CREATE TABLE IF NOT EXISTS dynamic_keywords (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS blocked_keywords (
+    keyword TEXT PRIMARY KEY,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    added_source TEXT DEFAULT 'manual',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS system_config (
     config_key TEXT PRIMARY KEY,
     config_value TEXT NOT NULL,

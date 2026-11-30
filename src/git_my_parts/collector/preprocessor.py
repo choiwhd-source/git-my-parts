@@ -453,6 +453,28 @@ def check_language_dominance(
     return True, ""
 
 
+def find_blocked_keyword(
+    blocked_keywords: Sequence[str],
+    *,
+    repo_id: str,
+    description: str = "",
+    topics: Sequence[str] = (),
+    readme_text: str = "",
+) -> str | None:
+    """Return the first active blocked keyword matched on word boundaries, or None."""
+    if not blocked_keywords:
+        return None
+    haystack = "\n".join([repo_id, description, " ".join(topics), readme_text[:6000]])
+    for raw_kw in blocked_keywords:
+        kw = raw_kw.strip().lower()
+        if not kw:
+            continue
+        pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(kw)}(?![A-Za-z0-9_])", re.IGNORECASE)
+        if pattern.search(haystack):
+            return kw
+    return None
+
+
 def extract_dependency_weight(
     manifest_name: str | None,
     manifest_content: str | None,
@@ -657,6 +679,7 @@ def preprocess_repository(
     has_releases: bool = False,
     description: str = "",
     topics: Sequence[str] = (),
+    blocked_keywords: Sequence[str] = (),
 ) -> PreprocessResult:
     """Run the complete zero-token Stage 2a preprocessing pipeline."""
     _ = is_template  # Explicitly preserved: template repos are valid parts.
@@ -683,6 +706,21 @@ def preprocess_repository(
             drop_reason=f"below_min_stars({stars} < {min_stars})",
             static_metrics=base_static_metrics,
         )
+    if source_track != "manual" and blocked_keywords:
+        matched_kw = find_blocked_keyword(
+            blocked_keywords,
+            repo_id=repo_id,
+            description=description,
+            topics=topics,
+            readme_text=readme_text,
+        )
+        if matched_kw is not None:
+            return PreprocessResult(
+                repo_id=repo_id,
+                dropped=True,
+                drop_reason=f"blocked_keyword({matched_kw})",
+                static_metrics=base_static_metrics,
+            )
 
     raw_paths = [e.path for e in tree_entries]
     awesome = filter_awesome_bookmark(readme_text, repo_id=repo_id, tree_paths=raw_paths)

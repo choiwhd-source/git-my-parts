@@ -195,7 +195,17 @@ CREATE TABLE IF NOT EXISTS system_config (
     updated_source TEXT DEFAULT 'seed',        -- 'seed' | 'manual' | 'self_audit' | 'eval'
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 4. 0토큰 제외 키워드 차단 테이블
+CREATE TABLE IF NOT EXISTS blocked_keywords (
+    keyword TEXT PRIMARY KEY,                  -- 예: 'crypto', 'web3', 'gambling'
+    is_active INTEGER NOT NULL DEFAULT 1,
+    added_source TEXT DEFAULT 'manual',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 ```
+
+- **0토큰 `org_tier` 빅테크·공식 기관 분류 및 대시보드 필터:** `repo_id`의 `owner`를 정적 화이트리스트(`ENTERPRISE_OFFICIAL`, `VERIFIED_TEAM`, `COMMUNITY`)로 0토큰 분류하고, `CatalogDB.list_parts(org_tier=...)` 및 웹 대시보드에서 공식/검증 기관 필터와 배지를 제공한다.
 
 - **기본 `system_config` 시드 키:**
   - `threshold.is_valuable.default` = `'0.70'`

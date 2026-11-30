@@ -23,6 +23,124 @@ TaxonomyL1 = Literal[
 ]
 DropStage = Literal["STAGE_2_STATIC", "STAGE_3_DECISION"]
 ModelTier = Literal["decision-1", "flash-lite", "flash", "embedding"]
+OrgTier = Literal["ENTERPRISE_OFFICIAL", "VERIFIED_TEAM", "COMMUNITY"]
+
+OFFICIAL_ENTERPRISE_ORGS: dict[str, str] = {
+    "google": "Google",
+    "google-gemini": "Google",
+    "google-labs-code": "Google",
+    "googleapis": "Google",
+    "chromedevtools": "Google",
+    "firebase": "Google",
+    "tensorflow": "Google",
+    "anthropics": "Anthropic",
+    "modelcontextprotocol": "Anthropic/MCP",
+    "openai": "OpenAI",
+    "microsoft": "Microsoft",
+    "azure": "Microsoft",
+    "github": "GitHub",
+    "dotnet": "Microsoft",
+    "meta-llama": "Meta",
+    "facebook": "Meta",
+    "facebookresearch": "Meta",
+    "pytorch": "Meta",
+    "aws": "AWS",
+    "awslabs": "AWS",
+    "apple": "Apple",
+    "nvidia": "NVIDIA",
+    "cloudflare": "Cloudflare",
+    "vercel": "Vercel",
+    "alibaba": "Alibaba",
+    "qwenlm": "Alibaba",
+    "bytedance": "ByteDance",
+    "huggingface": "HuggingFace",
+    "stmicroelectronics": "STMicro",
+    "espressif": "Espressif",
+    "arm-software": "ARM",
+    "raspberrypi": "RaspberryPi",
+    "unity-technologies": "Unity",
+    "epicgames": "EpicGames",
+    "godotengine": "Godot",
+}
+
+VERIFIED_TEAM_ORGS: dict[str, str] = {
+    "langchain-ai": "LangChain",
+    "run-llama": "LlamaIndex",
+    "vllm-project": "vLLM",
+    "ollama": "Ollama",
+    "astral-sh": "Astral",
+    "pydantic": "Pydantic",
+    "fastapi": "FastAPI",
+    "tiangolo": "FastAPI",
+    "encode": "Encode",
+    "n8n-io": "n8n",
+    "supabase": "Supabase",
+    "prisma": "Prisma",
+    "shadcn-ui": "shadcn",
+    "tailwindlabs": "Tailwind",
+    "sveltejs": "Svelte",
+    "vuejs": "Vue",
+    "angular": "Angular",
+    "nestjs": "NestJS",
+    "denoland": "Deno",
+    "oven-sh": "Bun",
+    "ziglang": "Zig",
+    "rust-lang": "Rust",
+    "golang": "Go",
+    "python": "Python",
+    "apache": "Apache",
+    "cncf": "CNCF",
+    "kubernetes": "Kubernetes",
+    "docker": "Docker",
+    "hashicorp": "HashiCorp",
+    "elastic": "Elastic",
+    "grafana": "Grafana",
+    "prometheus": "Prometheus",
+    "redis": "Redis",
+    "postgres": "Postgres",
+    "sqlite": "SQLite",
+    "duckdb": "DuckDB",
+    "qdrant": "Qdrant",
+    "weaviate": "Weaviate",
+    "chroma-core": "Chroma",
+    "deepseek-ai": "DeepSeek",
+    "mistralai": "Mistral",
+    "cohere-ai": "Cohere",
+    "xai-org": "xAI",
+    "nousresearch": "NousResearch",
+    "unslothai": "Unsloth",
+    "ggml-org": "GGML",
+    "browser-use": "Browser-Use",
+    "crewaiinc": "CrewAI",
+    "agno-agi": "Agno",
+    "ag-ui-protocol": "AG-UI",
+    "zed-industries": "Zed",
+    "cline": "Cline",
+    "continuedev": "Continue",
+    "all-hands-ai": "OpenHands",
+    "getcursor": "Cursor",
+}
+
+
+def classify_org_tier(repo_id: str) -> tuple[OrgTier, str]:
+    """Classify a GitHub owner into ENTERPRISE_OFFICIAL, VERIFIED_TEAM, or COMMUNITY."""
+    owner = repo_id.split("/", 1)[0].strip().lower()
+    if owner in OFFICIAL_ENTERPRISE_ORGS:
+        return "ENTERPRISE_OFFICIAL", OFFICIAL_ENTERPRISE_ORGS[owner]
+    if owner in VERIFIED_TEAM_ORGS:
+        return "VERIFIED_TEAM", VERIFIED_TEAM_ORGS[owner]
+    return "COMMUNITY", ""
+
+
+def get_org_tier_owners(org_tier: str | None) -> tuple[str, ...]:
+    """Return lowercase owner whitelist for a dashboard org_tier filter value."""
+    if org_tier == "official":
+        return tuple(OFFICIAL_ENTERPRISE_ORGS.keys())
+    if org_tier == "verified":
+        return tuple(VERIFIED_TEAM_ORGS.keys())
+    if org_tier == "official_or_verified":
+        return tuple({*OFFICIAL_ENTERPRISE_ORGS.keys(), *VERIFIED_TEAM_ORGS.keys()})
+    return ()
 MissCategory = Literal[
     "KEYWORD_BLIND_SPOT",
     "STAR_VELOCITY_SHORTFALL",

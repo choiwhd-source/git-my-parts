@@ -135,3 +135,75 @@ def test_db_backup_snapshot_and_rolling_prune(tmp_path: Path) -> None:
     assert snap.exists()
     assert snap.stat().st_size > 0
     assert not old_file.exists()
+
+
+def test_blocked_keyword_word_boundary_drops_match_without_false_positive() -> None:
+    readme = "A trading automation tool with clean CLI support and detailed documentation." * 5
+    res_blocked = preprocess_repository(
+        "owner/crypto-bot",
+        readme,
+        [TreeEntry(path="main.py", size=1200)],
+        source_track="trend",
+        description="Crypto arbitrage helper",
+        blocked_keywords=["crypto", "go"],
+    )
+    assert res_blocked.dropped is True
+    assert res_blocked.drop_reason == "blocked_keyword(crypto)"
+
+    # Word boundary protects 'go' from matching inside 'google'
+    res_safe = preprocess_repository(
+        "owner/google-mcp",
+        "A Google Calendar MCP server with comprehensive tooling and docs." * 5,
+        [TreeEntry(path="server.py", size=1200)],
+        source_track="trend",
+        description="Google MCP integration",
+        blocked_keywords=["crypto", "go"],
+    )
+    assert res_safe.dropped is False
+
+    res_manual = preprocess_repository(
+        "owner/crypto-bot",
+        readme,
+        [TreeEntry(path="main.py", size=1200)],
+        source_track="manual",
+        description="Crypto arbitrage helper",
+        blocked_keywords=["crypto", "go"],
+    )
+    assert res_manual.dropped is False
+
+
+def test_classify_org_tier_and_db_org_filter(tmp_path: Path) -> None:
+    from git_my_parts.models import classify_org_tier
+
+    assert classify_org_tier("anthropics/claude-quickstarts") == (
+        "ENTERPRISE_OFFICIAL",
+        "Anthropic",
+    )
+    assert classify_org_tier("ChromeDevTools/chrome-devtools-mcp") == (
+        "ENTERPRISE_OFFICIAL",
+        "Google",
+    )
+    assert classify_org_tier("n8n-io/n8n") == ("VERIFIED_TEAM", "n8n")
+    assert classify_org_tier("random-user/my-tool") == ("COMMUNITY", "")
+
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    for rid in (
+        "anthropics/claude-quickstarts",
+        "n8n-io/n8n",
+        "random-user/my-tool",
+    ):
+        db.upsert_part(
+            PartRecord(
+                repo_id=rid,
+                url=f"https://github.com/{rid}",
+                status="ANALYZED",
+                scores=RubricScores(total_score=4.0),
+            )
+        )
+
+    assert db.count_parts(org_tier="official") == 1
+    assert [p.repo_id for p in db.list_parts(org_tier="official")] == [
+        "anthropics/claude-quickstarts"
+    ]
+    assert db.count_parts(org_tier="official_or_verified") == 2

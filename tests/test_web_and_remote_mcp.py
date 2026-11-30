@@ -1540,3 +1540,76 @@ def test_settings_missed_logs_resolve_and_filter(tmp_path: Path) -> None:
         )
         assert r_reopen.status_code == 303
         assert "o/missed-ui" in client.get("/settings", headers=headers).text
+
+
+def test_explain_drop_reason_handles_blocked_keyword() -> None:
+    part = PartRecord(
+        repo_id="o/crypto-bot",
+        url="https://github.com/o/crypto-bot",
+        status="SKIPPED",
+        drop_stage="STAGE_2_STATIC",
+        drop_reason="blocked_keyword(crypto)",
+        static_metrics=StaticMetrics(stars=100),
+    )
+    info = explain_drop_reason(part)
+    assert info is not None
+    assert "제외 키워드" in info["summary"]
+    assert "crypto" in info["bullets"][0]
+
+
+def test_settings_blocked_keywords_and_dashboard_org_tier_filter(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="anthropics/claude-quickstarts",
+            url="https://github.com/anthropics/claude-quickstarts",
+            status="ANALYZED",
+            scores=RubricScores(total_score=4.5),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="random-user/community-tool",
+            url="https://github.com/random-user/community-tool",
+            status="ANALYZED",
+            scores=RubricScores(total_score=4.2),
+        )
+    )
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        r_add = client.post(
+            "/settings/blocked-keywords",
+            headers=headers,
+            data={"keyword": "gambling"},
+            follow_redirects=False,
+        )
+        assert r_add.status_code == 303
+        assert "gambling" in client.get("/settings", headers=headers).text
+
+        r_tog = client.post(
+            "/settings/blocked-keywords/gambling/toggle",
+            headers=headers,
+            data={"is_active": "0"},
+            follow_redirects=False,
+        )
+        assert r_tog.status_code == 303
+        r_del = client.post(
+            "/settings/blocked-keywords/gambling/delete",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert r_del.status_code == 303
+
+        r_off = client.get("/?org_tier=official", headers=headers)
+        assert r_off.status_code == 200
+        assert "anthropics/claude-quickstarts" in r_off.text
+        assert "Anthropic" in r_off.text
+        assert "random-user/community-tool" not in r_off.text

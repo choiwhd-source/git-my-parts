@@ -611,3 +611,15 @@ def test_list_and_count_parts_delimiter_insensitive_query(tmp_path: Path) -> Non
     ]
     assert db.count_parts(query="claudequickstarts") == 1
     assert db.count_parts(query="bug hunter") == 1
+
+
+def test_blocked_keywords_crud(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    assert db.add_blocked_keyword("Crypto") is True
+    assert db.list_active_blocked_keywords() == ["crypto"]
+    assert db.toggle_blocked_keyword("crypto", False) is True
+    assert db.list_active_blocked_keywords() == []
+    assert db.delete_blocked_keyword("crypto") is True
+    assert db.list_blocked_keywords() == []

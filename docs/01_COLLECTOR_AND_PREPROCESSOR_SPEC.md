@@ -103,6 +103,8 @@
 6. **영어·한국어 주력 점유율 게이트 (Language Dominance Gate, 0토큰):**
    - `source_track != 'manual'`인 레포의 `description`과 README 순수 본문(미닫힘 펜스 포함 코드 블록·인라인 코드·URL·HTML 태그 제거 후)에서 영어(`[A-Za-z]`) + 한국어(`[\uac00-\ud7af]`) 점유율이 **70% 미만**이면서 비타겟 외국어 문자(한자·가나·키릴·아랍 문자)가 최소 안전 기준(`description >= 10자` 또는 `README 본문 >= 50자`) 이상이면 AI 호출 전 `STAGE_2_STATIC`에서 즉시 `SKIPPED` (`non_en_ko_dominant`) 처리한다.
    - 글로벌 영문 프로젝트 상단의 `[简体中文]` / `[日本語]` 번역 링크 등은 최소 문자 수 안전장치(50자)로 오탐 없이 통과한다.
+7. **0토큰 제외 키워드 게이트 (Blocked Keywords Gate):**
+   - `source_track != 'manual'`인 레포의 `repo_id`, `description`, `topics`, README 본문에 활성화된 `blocked_keywords` 항목이 단어 경계(`(?<![A-Za-z0-9_]){kw}(?![A-Za-z0-9_])`, 대소문자 무관)로 매칭되면 AI 호출 전 `STAGE_2_STATIC`에서 `SKIPPED` (`blocked_keyword(<kw>)`) 처리한다. 단어 경계 적용으로 `"go"`가 `"google"`에 오탐 매칭되는 현상을 차단한다.
 
 ### 3.2 Git Trees API 기반 파일 구조 압축 (≤ 255개 제한 준수)
 `Gemini Decision 1`의 `Choice` 질문(최대 255개 선택지)에 파일 경로를 그대로 넣기 위해, 레포를 Clone하지 않고 GitHub `Git Trees API`로 파일 목록만 받아 아래 규칙으로 필터링한다.

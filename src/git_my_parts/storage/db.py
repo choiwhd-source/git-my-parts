@@ -19,6 +19,7 @@ from git_my_parts.models import (
     QuotaUsage,
     RubricScores,
     StaticMetrics,
+    get_org_tier_owners,
 )
 from git_my_parts.scorer.summarizer import normalize_problem_solved
 
@@ -646,6 +647,7 @@ class CatalogDB:
         query: str | None = None,
         include_excluded: bool = True,
         source_track: str | None = None,
+        org_tier: str | None = None,
     ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
@@ -680,6 +682,12 @@ class CatalogDB:
         elif source_track in {"manual", "trend", "evergreen"}:
             clauses.append("source_track = ?")
             params.append(source_track)
+        if owners := get_org_tier_owners(org_tier):
+            placeholders = ",".join("?" for _ in owners)
+            clauses.append(
+                f"LOWER(SUBSTR(repo_id, 1, INSTR(repo_id, '/') - 1)) IN ({placeholders})"
+            )
+            params.extend(owners)
         if query and query.strip():
             like = f"%{query.strip()}%"
             search_clauses = [
@@ -710,6 +718,7 @@ class CatalogDB:
         query: str | None = None,
         include_excluded: bool = True,
         source_track: str | None = None,
+        org_tier: str | None = None,
     ) -> int:
         """Count catalog parts matching the same filter criteria as list_parts."""
         where_sql, params = self._build_list_parts_where(
@@ -720,6 +729,7 @@ class CatalogDB:
             query=query,
             include_excluded=include_excluded,
             source_track=source_track,
+            org_tier=org_tier,
         )
         sql = f"SELECT COUNT(*) FROM parts_catalog {where_sql}"
         with self.connect() as conn:
@@ -737,6 +747,7 @@ class CatalogDB:
         offset: int = 0,
         include_excluded: bool = True,
         source_track: str | None = None,
+        org_tier: str | None = None,
         sort_by: str = "score",
     ) -> list[PartRecord]:
         """List catalog parts filtered by status, type, review flag, stars, or text."""
@@ -748,6 +759,7 @@ class CatalogDB:
             query=query,
             include_excluded=include_excluded,
             source_track=source_track,
+            org_tier=org_tier,
         )
         order_sql = _SORT_ORDER_SQL.get(sort_by, _SORT_ORDER_SQL["score"])
         safe_limit = max(1, limit)
@@ -863,6 +875,70 @@ class CatalogDB:
             cur = conn.execute(
                 "UPDATE dynamic_keywords SET is_active = ? WHERE keyword = ?",
                 (int(is_active), keyword),
+            )
+            return cur.rowcount > 0
+
+    def add_blocked_keyword(self, keyword: str, source: str = "manual") -> bool:
+        """Add or reactivate a zero-token blocked keyword (normalized lowercase)."""
+        norm = keyword.strip().lower()
+        if not norm:
+            return False
+        with self.write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO blocked_keywords (keyword, is_active, added_source)
+                VALUES (?, 1, ?)
+                ON CONFLICT(keyword) DO UPDATE SET
+                    is_active = 1,
+                    added_source = excluded.added_source
+                """,
+                (norm, source),
+            )
+        return True
+
+    def list_blocked_keywords(self) -> list[dict[str, object]]:
+        """Return all rows from blocked_keywords."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT keyword, is_active, added_source, created_at
+                FROM blocked_keywords
+                ORDER BY is_active DESC, keyword ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "keyword": str(r["keyword"]),
+                "is_active": bool(r["is_active"]),
+                "added_source": str(r["added_source"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def list_active_blocked_keywords(self) -> list[str]:
+        """Return active blocked keywords as lowercase strings."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT keyword FROM blocked_keywords WHERE is_active = 1 ORDER BY keyword"
+            ).fetchall()
+        return [str(r["keyword"]) for r in rows]
+
+    def toggle_blocked_keyword(self, keyword: str, is_active: bool) -> bool:
+        """Enable or disable a blocked keyword."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "UPDATE blocked_keywords SET is_active = ? WHERE keyword = ?",
+                (int(is_active), keyword.strip().lower()),
+            )
+            return cur.rowcount > 0
+
+    def delete_blocked_keyword(self, keyword: str) -> bool:
+        """Delete a blocked keyword."""
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM blocked_keywords WHERE keyword = ?",
+                (keyword.strip().lower(),),
             )
             return cur.rowcount > 0
 

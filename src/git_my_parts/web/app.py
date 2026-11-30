@@ -35,6 +35,7 @@ from git_my_parts.models import (
     PartReview,
     PartStatus,
     ScoringPolicy,
+    classify_org_tier,
     derive_taxonomy_l1,
     validate_config_value,
 )
@@ -168,6 +169,13 @@ def explain_drop_reason(part: PartRecord) -> dict[str, Any] | None:
                     "저장소 설명 또는 README 본문의 영어·한국어 점유율이 "
                     "70% 미만으로 자동 제외되었습니다."
                 )
+        elif raw_reason.startswith("blocked_keyword"):
+            summary = "제외 키워드 매칭으로 차단됨 (0토큰)"
+            kw = raw_reason[len("blocked_keyword(") : -1] if raw_reason.endswith(")") else ""
+            bullets.append(
+                f"설정된 제외 키워드({kw or 'blocked_keywords'})가 저장소 메타·본문에 매칭되어 "
+                "AI 호출 전 자동 제외되었습니다."
+            )
         else:
             summary = _STAGE2_REASON_MAP.get(
                 raw_reason,
@@ -398,11 +406,15 @@ def create_web_app(
         min_stars: int = 0,
         needs_review: str = "",
         source: str = "",
+        org_tier: str = "",
         sort: str = "score",
         page: str = "1",
         per_page: str = str(DEFAULT_PER_PAGE),
         error: str = "",
     ) -> Response:
+        valid_org_tier = (
+            org_tier if org_tier in {"official", "verified", "official_or_verified"} else ""
+        )
         per_page_int = _parse_positive_int(per_page, DEFAULT_PER_PAGE)
         if per_page_int not in ALLOWED_PER_PAGE:
             per_page_int = DEFAULT_PER_PAGE
@@ -415,6 +427,7 @@ def create_web_app(
             query=q or None,
             include_excluded=(status == "EXCLUDED"),
             source_track=source or None,
+            org_tier=valid_org_tier or None,
         )
         total_pages = max(1, math.ceil(total_matched / per_page_int))
         safe_page = max(1, min(_parse_positive_int(page, 1), total_pages))
@@ -430,8 +443,10 @@ def create_web_app(
             offset=offset,
             include_excluded=(status == "EXCLUDED"),
             source_track=source or None,
+            org_tier=valid_org_tier or None,
             sort_by=sort,
         )
+        org_badges = {p.repo_id: classify_org_tier(p.repo_id) for p in parts}
         stats = db.get_catalog_stats()
         drop_explanations = {
             p.repo_id: info
@@ -462,6 +477,8 @@ def create_web_app(
                 params["needs_review"] = "1"
             if source:
                 params["source"] = source
+            if valid_org_tier:
+                params["org_tier"] = valid_org_tier
             if sort and sort != "score":
                 params["sort"] = sort
             return f"/?{urlencode(params)}"
@@ -558,13 +575,20 @@ def create_web_app(
             },
         ]
         has_active_filters = bool(
-            q or status or component_type or source or min_stars > 0 or needs_review == "1"
+            q
+            or status
+            or component_type
+            or source
+            or valid_org_tier
+            or min_stars > 0
+            or needs_review == "1"
         )
         return templates.TemplateResponse(
             request,
             "dashboard.html",
             {
                 "parts": parts,
+                "org_badges": org_badges,
                 "stats": stats,
                 "stat_cards": stat_cards,
                 "has_active_filters": has_active_filters,
@@ -578,6 +602,7 @@ def create_web_app(
                 "min_stars": min_stars,
                 "needs_review": needs_review == "1",
                 "source": source,
+                "org_tier": valid_org_tier,
                 "sort": sort,
                 "per_page": per_page_int,
                 "allowed_per_page": ALLOWED_PER_PAGE,
@@ -663,6 +688,7 @@ def create_web_app(
                 "config_groups": config_groups,
                 "custom_configs": custom_configs,
                 "keywords": db.list_all_keywords(),
+                "blocked_keywords": db.list_blocked_keywords(),
                 "awesome_seeds": db.list_all_awesome_seeds(),
                 "missed_logs": db.list_missed_viral_logs(
                     limit=50, status=normalized_missed_status
@@ -797,6 +823,23 @@ def create_web_app(
     @app.post("/settings/keywords/{keyword}/toggle")
     async def toggle_keyword(keyword: str, is_active: str = Form(...)) -> Response:
         db.toggle_keyword(keyword, is_active=is_active == "1")
+        return RedirectResponse(url="/settings", status_code=303)
+
+    @app.post("/settings/blocked-keywords")
+    async def add_blocked_keyword_route(keyword: str = Form(...)) -> Response:
+        db.add_blocked_keyword(keyword.strip(), source="manual")
+        return RedirectResponse(url="/settings", status_code=303)
+
+    @app.post("/settings/blocked-keywords/{keyword}/toggle")
+    async def toggle_blocked_keyword_route(
+        keyword: str, is_active: str = Form(...)
+    ) -> Response:
+        db.toggle_blocked_keyword(keyword, is_active=is_active == "1")
+        return RedirectResponse(url="/settings", status_code=303)
+
+    @app.post("/settings/blocked-keywords/{keyword}/delete")
+    async def delete_blocked_keyword_route(keyword: str) -> Response:
+        db.delete_blocked_keyword(keyword)
         return RedirectResponse(url="/settings", status_code=303)
 
     @app.get("/parts/{repo_id:path}/analyze")
