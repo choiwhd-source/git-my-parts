@@ -115,11 +115,13 @@ def test_web_console_auth_crud_fts_settings_and_remote_mcp(tmp_path: Path) -> No
         assert fts_row[0] == "Updated FastMCP pitch"
 
         # 5. Settings, config, keyword toggle, awesome seeds, and missed logs
-        settings_page = client.get("/settings", headers=headers)
+        settings_page = client.get("/settings?tab=sources", headers=headers)
         assert settings_page.status_code == 200
-        assert "o/missed" in settings_page.text
         assert "punkpeye/awesome-mcp-servers" in settings_page.text
         assert "Calinou/awesome-godot" in settings_page.text
+        settings_missed = client.get("/settings?tab=missed", headers=headers)
+        assert settings_missed.status_code == 200
+        assert "o/missed" in settings_missed.text
 
         seed_add = client.post(
             "/settings/seeds",
@@ -1132,18 +1134,18 @@ async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_p
         assert "@media (max-width: 768px)" in home.text
         assert "catalog-table" in home.text
         assert 'data-card="needs_review"' in home.text
-        assert 'href="/?sort=added&amp;needs_review=1"' in home.text
+        assert 'href="/?needs_review=1"' in home.text
         assert 'data-card="all"' in home.text
         assert "stat-card active" in home.text
 
-        # 2. Clicking '검토 필요' filters list and toggles back to reset_url when clicked again
+        # 2. Clicking 'REVIEW' filters list and toggles back to reset_url when clicked again
         rev_page = await client.get("/?sort=added&needs_review=1", headers=headers)
         assert rev_page.status_code == 200
         assert "o/review-target" in rev_page.text
         assert "o/pending-target" not in rev_page.text
-        assert "필터 초기화" in rev_page.text
+        assert "Reset" in rev_page.text
         expected_toggle = (
-            'href="/?sort=added" class="card stat-card active" data-card="needs_review"'
+            'href="/" class="card stat-card active" data-card="needs_review"'
         )
         assert expected_toggle in rev_page.text
 
@@ -1186,7 +1188,7 @@ async def test_web_clickable_stat_cards_review_color_and_mobile_responsive(tmp_p
         assert "Potential hardcoded secret detected" in skill_detail.text
 
         # 5. Structured /settings UI validates ranges and supports reset to default
-        settings_resp = await client.get("/settings", headers=headers)
+        settings_resp = await client.get("/settings?tab=scoring", headers=headers)
         assert settings_resp.status_code == 200
         assert "팩트 채점 공식" in settings_resp.text
         assert "score.trend.star_log_slope" in settings_resp.text
@@ -1513,7 +1515,7 @@ def test_settings_missed_logs_resolve_and_filter(tmp_path: Path) -> None:
     headers = {"Authorization": "Bearer secret123"}
 
     with TestClient(app) as client:
-        r_open = client.get("/settings", headers=headers)
+        r_open = client.get("/settings?tab=missed", headers=headers)
         assert r_open.status_code == 200
         assert "o/missed-ui" in r_open.text
 
@@ -1525,13 +1527,13 @@ def test_settings_missed_logs_resolve_and_filter(tmp_path: Path) -> None:
         )
         assert r_res.status_code == 303
 
-        r_open_after = client.get("/settings", headers=headers)
+        r_open_after = client.get("/settings?tab=missed", headers=headers)
         assert "o/missed-ui" not in r_open_after.text
 
-        r_resolved = client.get("/settings?missed_status=RESOLVED", headers=headers)
+        r_resolved = client.get("/settings?tab=missed&missed_status=RESOLVED", headers=headers)
         assert r_resolved.status_code == 200
         assert "o/missed-ui" in r_resolved.text
-        assert "다시 열기" in r_resolved.text
+        assert "Reopen" in r_resolved.text
 
         r_reopen = client.post(
             f"/settings/missed/{log_id}/reopen",
@@ -1539,7 +1541,7 @@ def test_settings_missed_logs_resolve_and_filter(tmp_path: Path) -> None:
             follow_redirects=False,
         )
         assert r_reopen.status_code == 303
-        assert "o/missed-ui" in client.get("/settings", headers=headers).text
+        assert "o/missed-ui" in client.get("/settings?tab=missed", headers=headers).text
 
 
 def test_explain_drop_reason_handles_blocked_keyword() -> None:
@@ -1592,7 +1594,7 @@ def test_settings_blocked_keywords_and_dashboard_org_tier_filter(tmp_path: Path)
             follow_redirects=False,
         )
         assert r_add.status_code == 303
-        assert "gambling" in client.get("/settings", headers=headers).text
+        assert "gambling" in client.get("/settings?tab=keywords", headers=headers).text
 
         r_tog = client.post(
             "/settings/blocked-keywords/gambling/toggle",
@@ -1649,7 +1651,7 @@ def test_dashboard_official_brand_chip_bar_and_filtering(tmp_path: Path) -> None
         r_off = client.get("/?org_tier=official", headers=headers)
         assert r_off.status_code == 200
         assert '<div class="official-brand-bar">' in r_off.text
-        assert "전체 공식 (3)" in r_off.text
+        assert "All Official (3)" in r_off.text
         assert "Google (2)" in r_off.text
         assert "Anthropic (1)" in r_off.text
 
@@ -1659,3 +1661,56 @@ def test_dashboard_official_brand_chip_bar_and_filtering(tmp_path: Path) -> None
         assert "ChromeDevTools/chrome-devtools-mcp" in r_google.text
         assert "anthropics/claude-quickstarts" not in r_google.text
         assert "random-user/tool" not in r_google.text
+
+
+def test_settings_4_tabs_subreddit_chips_and_kpi_order(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        dash = client.get("/", headers=headers)
+        assert dash.status_code == 200
+        # KPI order: ALL -> ANALYZED -> REVIEW -> PENDING -> SKIPPED -> EXCLUDED
+        pos = [
+            dash.text.index('data-card="all"'),
+            dash.text.index('data-card="ANALYZED"'),
+            dash.text.index('data-card="needs_review"'),
+            dash.text.index('data-card="PENDING"'),
+            dash.text.index('data-card="SKIPPED"'),
+            dash.text.index('data-card="EXCLUDED"'),
+        ]
+        assert pos == sorted(pos)
+        assert '<option value="added" selected>' in dash.text
+
+        # Sources tab renders Reddit subreddit chips and supports add/delete
+        src_page = client.get("/settings?tab=sources", headers=headers)
+        assert src_page.status_code == 200
+        assert "r/LocalLLaMA" in src_page.text
+
+        r_add = client.post(
+            "/settings/subreddits/add",
+            headers=headers,
+            data={"subreddit": "r/MachineLearning"},
+            follow_redirects=False,
+        )
+        assert r_add.status_code == 303
+        assert "MachineLearning" in (db.get_config("community.subreddits") or "")
+
+        r_del = client.post(
+            "/settings/subreddits/MachineLearning/delete",
+            headers=headers,
+            follow_redirects=False,
+        )
+        assert r_del.status_code == 303
+        assert "MachineLearning" not in (db.get_config("community.subreddits") or "")
+
+        # Scoring tab excludes community.subreddits from numeric table
+        scoring_page = client.get("/settings?tab=scoring", headers=headers)
+        assert scoring_page.status_code == 200
+        assert "community.subreddits" not in scoring_page.text

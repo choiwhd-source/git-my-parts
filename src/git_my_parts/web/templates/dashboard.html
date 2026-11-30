@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}카탈로그 - git-my-parts{% endblock %}
+{% block title %}Parts - git-my-parts{% endblock %}
 {% block content %}
 <div class="cards">
   {% for c in stat_cards %}
@@ -17,71 +17,71 @@
 {% endif %}
 
 <div class="panel">
-  <form id="manual-form" method="post" action="/manual" class="inline" autocomplete="off" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='분석 중... (10~20초 소요)';">
-    <strong>수동 URL P0 등록:</strong>
+  <form id="manual-form" method="post" action="/manual" class="inline" autocomplete="off" onsubmit="var b=this.querySelector('button[type=submit]');b.disabled=true;b.textContent='Analyzing...';">
+    <strong>Add Repo</strong>
     <input name="url" autocomplete="off" placeholder="https://github.com/owner/repo" style="min-width:0;flex:1;" required />
-    <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> 즉시 분석</label>
-    <button type="submit">등록 / 진단</button>
+    <label style="font-size:0.85rem;"><input type="checkbox" name="analyze_now" value="1" checked /> Analyze</label>
+    <button type="submit">Add</button>
   </form>
 </div>
 
 <div class="panel">
   <form id="filter-form" method="get" action="/" class="inline">
-    <input name="q" value="{{ q }}" placeholder="검색어 (repo, 요약, 키워드)" />
+    <input name="q" value="{{ q }}" placeholder="Search repo, pitch, keyword" />
     <select name="status">
-      <option value="">전체 상태</option>
+      <option value="">All Status</option>
       {% for st in ["ANALYZED", "PENDING", "SKIPPED", "EXCLUDED", "FAILED"] %}
       <option value="{{ st }}" {% if status == st %}selected{% endif %}>{{ st }}</option>
       {% endfor %}
     </select>
     <select name="component_type">
-      <option value="">전체 유형</option>
+      <option value="">All Types</option>
       {% for ct in ["Code_Tool", "MCP_Server", "Prompt_Skill", "Planning_Spec_Workflow"] %}
       <option value="{{ ct }}" {% if component_type == ct %}selected{% endif %}>{{ ct }}</option>
       {% endfor %}
     </select>
     <select name="source">
-      <option value="">전체 출처</option>
-      <option value="manual" {% if source == "manual" %}selected{% endif %}>내가 추가 (수동)</option>
-      <option value="auto" {% if source == "auto" %}selected{% endif %}>자동 수집 전체</option>
-      <option value="trend" {% if source == "trend" %}selected{% endif %}>자동 · 트렌드</option>
-      <option value="evergreen" {% if source == "evergreen" %}selected{% endif %}>자동 · 명작</option>
+      <option value="">All Sources</option>
+      <option value="manual" {% if source == "manual" %}selected{% endif %}>Manual</option>
+      <option value="auto" {% if source == "auto" %}selected{% endif %}>Auto</option>
+      <option value="trend" {% if source == "trend" %}selected{% endif %}>Trend</option>
+      <option value="evergreen" {% if source == "evergreen" %}selected{% endif %}>Evergreen</option>
     </select>
     <select name="org_tier" onchange="this.form.submit()">
-      <option value="">전체 주체</option>
-      <option value="official" {% if org_tier == "official" %}selected{% endif %}>공식/빅테크만</option>
-      <option value="official_or_verified" {% if org_tier == "official_or_verified" %}selected{% endif %}>공식 + 검증팀</option>
-      <option value="verified" {% if org_tier == "verified" %}selected{% endif %}>검증팀만</option>
+      <option value="">All Orgs</option>
+      <option value="official" {% if org_tier == "official" %}selected{% endif %}>Official</option>
+      <option value="official_or_verified" {% if org_tier == "official_or_verified" %}selected{% endif %}>Official + Verified</option>
+      <option value="verified" {% if org_tier == "verified" %}selected{% endif %}>Verified</option>
     </select>
     <select id="sort-select" name="sort" onchange="this.form.submit()">
-      <option value="score" {% if sort == "score" %}selected{% endif %}>종합 점수 높은순</option>
-      <option value="score_asc" {% if sort == "score_asc" %}selected{% endif %}>종합 점수 낮은순</option>
-      <option value="added" {% if sort == "added" %}selected{% endif %}>추가일 최신순</option>
-      <option value="added_asc" {% if sort == "added_asc" %}selected{% endif %}>추가일 오래된순</option>
-      <option value="recent" {% if sort == "recent" %}selected{% endif %}>최신 갱신순</option>
-      <option value="manual_summary" {% if sort == "manual_summary" %}selected{% endif %}>수동 요약 최신순</option>
-      <option value="stars" {% if sort == "stars" %}selected{% endif %}>스타 많은순</option>
-      <option value="stars_asc" {% if sort == "stars_asc" %}selected{% endif %}>스타 적은순</option>
-      <option value="usage" {% if sort == "usage" %}selected{% endif %}>내 평점 · 활용도순</option>
-      <option value="name" {% if sort == "name" %}selected{% endif %}>이름순 (A-Z)</option>
-      <option value="name_desc" {% if sort == "name_desc" %}selected{% endif %}>이름 역순 (Z-A)</option>
+      <option value="added" {% if sort == "added" %}selected{% endif %}>Added ↓</option>
+      <option value="added_asc" {% if sort == "added_asc" %}selected{% endif %}>Added ↑</option>
+      <option value="recent" {% if sort == "recent" %}selected{% endif %}>Updated ↓</option>
+      <option value="manual_summary" {% if sort == "manual_summary" %}selected{% endif %}>Manual Summary</option>
+      <option value="stars" {% if sort == "stars" %}selected{% endif %}>Stars ↓</option>
+      <option value="stars_asc" {% if sort == "stars_asc" %}selected{% endif %}>Stars ↑</option>
+      <option value="score" {% if sort == "score" %}selected{% endif %}>Score ↓</option>
+      <option value="score_asc" {% if sort == "score_asc" %}selected{% endif %}>Score ↑</option>
+      <option value="usage" {% if sort == "usage" %}selected{% endif %}>Rating / Usage</option>
+      <option value="name" {% if sort == "name" %}selected{% endif %}>Name A-Z</option>
+      <option value="name_desc" {% if sort == "name_desc" %}selected{% endif %}>Name Z-A</option>
     </select>
     <select name="per_page" onchange="this.form.submit()">
       {% for size in allowed_per_page %}
-      <option value="{{ size }}" {% if per_page == size %}selected{% endif %}>{{ size }}개씩</option>
+      <option value="{{ size }}" {% if per_page == size %}selected{% endif %}>{{ size }} / page</option>
       {% endfor %}
     </select>
-    <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="최소 스타" style="width:110px;" />
-    <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> 검토 필요만</label>
-    <button type="submit">필터 적용</button>
+    <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="Min ★" style="width:100px;" />
+    <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> Review only</label>
+    <button type="submit">Filter</button>
     {% if has_active_filters %}
-    <a href="{{ reset_url }}" class="badge" style="padding:7px 10px;font-size:0.82rem;">필터 초기화</a>
+    <a href="{{ reset_url }}" class="badge" style="padding:7px 10px;font-size:0.82rem;">Reset</a>
     {% endif %}
   </form>
   {% if official_brand_counts %}
   <div class="official-brand-bar">
-    <span style="color:var(--muted);flex-shrink:0;">공식 빅테크:</span>
-    <a href="{{ brand_url('') }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if not org_brand else '' }}">전체 공식 ({{ official_total_count }})</a>
+    <span style="color:var(--muted);flex-shrink:0;">Official:</span>
+    <a href="{{ brand_url('') }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if not org_brand else '' }}">All Official ({{ official_total_count }})</a>
     {% for brand, cnt in official_brand_counts %}
     <a href="{{ brand_url('' if org_brand == brand else brand) }}"{% if org_brand == brand %} data-active="1"{% endif %} style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if org_brand == brand else '' }}">{{ brand }} ({{ cnt }})</a>
     {% endfor %}
@@ -111,7 +111,7 @@
             Repository {{ '▲' if sort == 'name' else ('▼' if sort == 'name_desc' else '↕') }}
           </a>
         </th>
-        <th>상태 / 유형</th>
+        <th>Status / Type</th>
         <th>
           <a href="#" onclick="return setSort('{{ 'stars_asc' if sort == 'stars' else 'stars' }}');" style="color:inherit;">
             Stars {{ '▼' if sort == 'stars' else ('▲' if sort == 'stars_asc' else '↕') }}
@@ -119,16 +119,16 @@
         </th>
         <th>
           <a href="#" onclick="return setSort('{{ 'score_asc' if sort == 'score' else 'score' }}');" style="color:inherit;">
-            점수 {{ '▼' if sort == 'score' else ('▲' if sort == 'score_asc' else '↕') }}
+            Score {{ '▼' if sort == 'score' else ('▲' if sort == 'score_asc' else '↕') }}
           </a>
         </th>
         <th>
           <a href="#" onclick="return setSort('{{ 'added_asc' if sort == 'added' else 'added' }}');" style="color:inherit;">
-            추가일 {{ '▼' if sort == 'added' else ('▲' if sort == 'added_asc' else '↕') }}
+            Added {{ '▼' if sort == 'added' else ('▲' if sort == 'added_asc' else '↕') }}
           </a>
         </th>
-        <th>요약</th>
-        <th>관리</th>
+        <th>Summary</th>
+        <th>Actions</th>
       </tr>
     </thead>
     <tbody>
@@ -336,7 +336,7 @@ window.addEventListener("pageshow", function () {
   var btn = form.querySelector("button[type=submit]");
   if (btn) {
     btn.disabled = false;
-    btn.textContent = "등록 / 진단";
+    btn.textContent = "Add";
   }
   document.querySelectorAll(".analyze-btn").forEach(function (ab) {
     ab.disabled = false;

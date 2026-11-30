@@ -12,8 +12,16 @@
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     header { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--border); gap: 10px; }
-    header nav { display: flex; flex-wrap: wrap; gap: 14px; }
-    header nav a { font-weight: 600; }
+    header nav { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    header nav a { font-weight: 600; color: var(--muted); }
+    header nav a:hover { color: var(--text); text-decoration: none; }
+    header nav a.active { color: var(--text); border-bottom: 2px solid var(--accent); padding-bottom: 2px; }
+    .sub-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .sub-tab { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--muted); font-size: 0.86rem; font-weight: 600; text-decoration: none; }
+    .sub-tab:hover { color: var(--text); border-color: var(--accent); text-decoration: none; }
+    .sub-tab.active { background: rgba(56, 189, 248, 0.14); border-color: var(--accent); color: var(--text); }
+    .chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: #0b1220; font-size: 0.82rem; }
     main { max-width: 1200px; margin: 18px auto; padding: 0 20px; }
     .cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
@@ -75,10 +83,10 @@
   <header>
     <div><strong>git-my-parts</strong> <span style="color:var(--muted);font-size:0.85rem;">Parts Catalog &amp; Remote MCP</span></div>
     <nav>
-      <a href="/">카탈로그</a>
-      <a href="/audit">자가진단</a>
-      <a href="/settings">설정 · 키워드 · 오답노트</a>
-      <a href="/health" target="_blank">Health</a>
+      <a href="/" class="{{ 'active' if request.url.path == '/' else '' }}">Parts</a>
+      <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') else '' }}">Audit</a>
+      <a href="/settings" class="{{ 'active' if request.url.path.startswith('/settings') else '' }}">Settings</a>
+      <a href="/health" target="_blank" style="font-size:0.84rem;opacity:0.75;">Health</a>
     </nav>
   </header>
   <main>

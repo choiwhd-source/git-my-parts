@@ -24,6 +24,7 @@ from git_my_parts.mcp_server.server import (
     create_mcp_server,
 )
 from git_my_parts.models import (
+    DEFAULT_COMMUNITY_SUBREDDITS,
     FEEDBACK_TAGS,
     SYSTEM_CONFIG_SPEC_MAP,
     SYSTEM_CONFIG_SPECS,
@@ -409,7 +410,7 @@ def create_web_app(
         source: str = "",
         org_tier: str = "",
         org_brand: str = "",
-        sort: str = "score",
+        sort: str = "added",
         page: str = "1",
         per_page: str = str(DEFAULT_PER_PAGE),
         error: str = "",
@@ -497,7 +498,7 @@ def create_web_app(
                 params["org_tier"] = valid_org_tier
             if valid_org_brand:
                 params["org_brand"] = valid_org_brand
-            if sort and sort != "score":
+            if sort and sort != "added":
                 params["sort"] = sort
             return f"/?{urlencode(params)}"
 
@@ -517,7 +518,7 @@ def create_web_app(
         }
 
         base_view_params: dict[str, str | int] = {}
-        if sort and sort != "score":
+        if sort and sort != "added":
             base_view_params["sort"] = sort
         if per_page_int != DEFAULT_PER_PAGE:
             base_view_params["per_page"] = per_page_int
@@ -546,7 +547,7 @@ def create_web_app(
                 params["needs_review"] = "1"
             if source:
                 params["source"] = source
-            if sort and sort != "score":
+            if sort and sort != "added":
                 params["sort"] = sort
             if per_page_int != DEFAULT_PER_PAGE:
                 params["per_page"] = per_page_int
@@ -557,7 +558,7 @@ def create_web_app(
         stat_cards = [
             {
                 "key": "all",
-                "label": "전체",
+                "label": "ALL",
                 "count": stats["total"],
                 "color": "var(--accent)",
                 "active": all_active,
@@ -572,6 +573,16 @@ def create_web_app(
                 "url": reset_url
                 if (status == "ANALYZED" and needs_review != "1")
                 else card_url("ANALYZED"),
+            },
+            {
+                "key": "needs_review",
+                "label": "REVIEW",
+                "count": stats["needs_review"],
+                "color": "var(--review)",
+                "active": needs_review == "1" and not status,
+                "url": reset_url
+                if (needs_review == "1" and not status)
+                else card_url(target_needs_review=True),
             },
             {
                 "key": "PENDING",
@@ -602,16 +613,6 @@ def create_web_app(
                 "url": reset_url
                 if (status == "EXCLUDED" and needs_review != "1")
                 else card_url("EXCLUDED"),
-            },
-            {
-                "key": "needs_review",
-                "label": "검토 필요",
-                "count": stats["needs_review"],
-                "color": "var(--review)",
-                "active": needs_review == "1" and not status,
-                "url": reset_url
-                if (needs_review == "1" and not status)
-                else card_url(target_needs_review=True),
             },
         ]
         has_active_filters = bool(
@@ -704,15 +705,19 @@ def create_web_app(
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(
         request: Request,
+        tab: str = "sources",
         harvest_notice: str = "",
         missed_status: str = "OPEN",
     ) -> Response:
+        active_tab = tab if tab in {"sources", "keywords", "scoring", "missed"} else "sources"
         normalized_missed_status = missed_status.upper()
         if normalized_missed_status not in {"OPEN", "RESOLVED", "ALL"}:
             normalized_missed_status = "OPEN"
         raw_configs = db.list_all_config()
         grouped: dict[str, list[dict[str, object]]] = {}
         for spec in SYSTEM_CONFIG_SPECS:
+            if spec.key == "community.subreddits":
+                continue
             cur = raw_configs.get(spec.key, spec.default)
             grouped.setdefault(spec.group, []).append(
                 {
@@ -725,24 +730,72 @@ def create_web_app(
         custom_configs = {
             k: v for k, v in raw_configs.items() if k not in SYSTEM_CONFIG_SPEC_MAP
         }
+        raw_subreddits = raw_configs.get("community.subreddits", DEFAULT_COMMUNITY_SUBREDDITS)
+        subreddits = [s.strip() for s in raw_subreddits.split(",") if s.strip()]
+        subreddits_modified = raw_subreddits != DEFAULT_COMMUNITY_SUBREDDITS
+        keywords = db.list_all_keywords()
+        blocked_keywords = db.list_blocked_keywords()
+        awesome_seeds = db.list_all_awesome_seeds()
+        missed_counts = db.count_missed_viral_logs()
+        tab_counts = {
+            "seeds": len(awesome_seeds),
+            "subreddits": len(subreddits),
+            "keywords": len(keywords),
+            "blocked": len(blocked_keywords),
+            "missed_open": missed_counts["OPEN"],
+        }
         return templates.TemplateResponse(
             request,
             "settings.html",
             {
+                "active_tab": active_tab,
+                "tab_counts": tab_counts,
                 "configs": raw_configs,
                 "config_groups": config_groups,
                 "custom_configs": custom_configs,
-                "keywords": db.list_all_keywords(),
-                "blocked_keywords": db.list_blocked_keywords(),
-                "awesome_seeds": db.list_all_awesome_seeds(),
+                "subreddits": subreddits,
+                "subreddits_modified": subreddits_modified,
+                "keywords": keywords,
+                "blocked_keywords": blocked_keywords,
+                "awesome_seeds": awesome_seeds,
                 "missed_logs": db.list_missed_viral_logs(
                     limit=50, status=normalized_missed_status
                 ),
                 "missed_status": normalized_missed_status,
-                "missed_counts": db.count_missed_viral_logs(),
+                "missed_counts": missed_counts,
                 "harvest_notice": harvest_notice,
             },
         )
+
+    @app.post("/settings/subreddits/add")
+    async def add_subreddit_route(subreddit: str = Form(...)) -> Response:
+        cleaned = subreddit.strip().removeprefix("r/").removeprefix("/r/").strip()
+        if not cleaned or "," in cleaned:
+            msg = quote("유효한 서브레딧 이름을 입력하세요.")
+            return RedirectResponse(
+                url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303
+            )
+        raw = db.get_config("community.subreddits", DEFAULT_COMMUNITY_SUBREDDITS) or ""
+        existing = [s.strip() for s in raw.split(",") if s.strip()]
+        if cleaned.lower() not in {s.lower() for s in existing}:
+            existing.append(cleaned)
+            db.set_config("community.subreddits", ",".join(existing), source="manual")
+        msg = quote(f"r/{cleaned} 서브레딧을 추가했습니다.")
+        return RedirectResponse(url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303)
+
+    @app.post("/settings/subreddits/{subreddit}/delete")
+    async def delete_subreddit_route(subreddit: str) -> Response:
+        target = subreddit.strip().lower()
+        raw = db.get_config("community.subreddits", DEFAULT_COMMUNITY_SUBREDDITS) or ""
+        remaining = [s.strip() for s in raw.split(",") if s.strip() and s.strip().lower() != target]
+        if not remaining:
+            msg = quote("최소 1개 이상의 서브레딧이 필요합니다.")
+            return RedirectResponse(
+                url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303
+            )
+        db.set_config("community.subreddits", ",".join(remaining), source="manual")
+        msg = quote(f"r/{subreddit} 서브레딧을 제거했습니다.")
+        return RedirectResponse(url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303)
 
     @app.post("/settings/missed/{log_id}/resolve")
     async def resolve_missed_log(
@@ -756,7 +809,9 @@ def create_web_app(
             if missed_status.upper() in {"OPEN", "RESOLVED", "ALL"}
             else "OPEN"
         )
-        return RedirectResponse(url=f"/settings?missed_status={target_status}", status_code=303)
+        return RedirectResponse(
+            url=f"/settings?tab=missed&missed_status={target_status}", status_code=303
+        )
 
     @app.post("/settings/missed/{log_id}/reopen")
     async def reopen_missed_log(
@@ -769,7 +824,9 @@ def create_web_app(
             if missed_status.upper() in {"OPEN", "RESOLVED", "ALL"}
             else "RESOLVED"
         )
-        return RedirectResponse(url=f"/settings?missed_status={target_status}", status_code=303)
+        return RedirectResponse(
+            url=f"/settings?tab=missed&missed_status={target_status}", status_code=303
+        )
 
     @app.post("/settings/seeds")
     async def add_seed(
@@ -783,7 +840,7 @@ def create_web_app(
                 repo_id = parse_github_repo_id(raw)
             except ValueError as exc:
                 return RedirectResponse(
-                    url=f"/settings?harvest_notice={quote(f'오류: {exc}')}",
+                    url=f"/settings?tab=sources&harvest_notice={quote(f'오류: {exc}')}",
                     status_code=303,
                 )
         else:
@@ -791,7 +848,7 @@ def create_web_app(
             if len(parts) < 2:
                 err_q = quote("오류: owner/repo 형식으로 입력하세요.")
                 return RedirectResponse(
-                    url=f"/settings?harvest_notice={err_q}",
+                    url=f"/settings?tab=sources&harvest_notice={err_q}",
                     status_code=303,
                 )
             repo_id = f"{parts[0]}/{parts[1].removesuffix('.git')}"
@@ -802,12 +859,12 @@ def create_web_app(
             is_active=True,
             source="manual",
         )
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=sources", status_code=303)
 
     @app.post("/settings/seeds/{repo_id:path}/toggle")
     async def toggle_seed(repo_id: str, is_active: str = Form(...)) -> Response:
         db.toggle_awesome_seed(repo_id, is_active=is_active == "1")
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=sources", status_code=303)
 
     @app.post("/settings/seeds/{repo_id:path}/harvest")
     async def harvest_seed(repo_id: str, limit: int = Form(3)) -> Response:
@@ -818,7 +875,7 @@ def create_web_app(
         if queued:
             msg += f" ({', '.join(queued)})"
         return RedirectResponse(
-            url=f"/settings?harvest_notice={quote(msg)}",
+            url=f"/settings?tab=sources&harvest_notice={quote(msg)}",
             status_code=303,
         )
 
@@ -836,26 +893,36 @@ def create_web_app(
         config_value: str = Form(...),
     ) -> Response:
         key = config_key.strip()
+        target_tab = "sources" if key == "community.subreddits" else "scoring"
         try:
             normalized = validate_config_value(key, config_value)
         except ValueError as exc:
             msg = quote(f"설정 오류 ({key}): {exc}")
-            return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+            return RedirectResponse(
+                url=f"/settings?tab={target_tab}&harvest_notice={msg}", status_code=303
+            )
         db.set_config(key, normalized, source="manual")
         suffix = await _maybe_auto_rescore_notice(key)
         msg = quote(f"설정을 저장했습니다: {key} = {normalized}{suffix}")
-        return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+        return RedirectResponse(
+            url=f"/settings?tab={target_tab}&harvest_notice={msg}", status_code=303
+        )
 
     @app.post("/settings/config/{config_key:path}/reset")
     async def reset_config(config_key: str) -> Response:
         spec = SYSTEM_CONFIG_SPEC_MAP.get(config_key)
         if spec is None:
             msg = quote(f"알 수 없는 기본 설정 키입니다: {config_key}")
-            return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+            return RedirectResponse(
+                url=f"/settings?tab=scoring&harvest_notice={msg}", status_code=303
+            )
+        target_tab = "sources" if spec.key == "community.subreddits" else "scoring"
         db.set_config(spec.key, spec.default, source="seed")
         suffix = await _maybe_auto_rescore_notice(spec.key)
         msg = quote(f"기본값으로 복원했습니다: {spec.key} = {spec.default}{suffix}")
-        return RedirectResponse(url=f"/settings?harvest_notice={msg}", status_code=303)
+        return RedirectResponse(
+            url=f"/settings?tab={target_tab}&harvest_notice={msg}", status_code=303
+        )
 
     @app.post("/settings/keywords")
     async def add_keyword(
@@ -863,29 +930,29 @@ def create_web_app(
         track_target: str = Form("track1"),
     ) -> Response:
         db.add_keyword(keyword.strip(), track_target=track_target, source="manual")
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
     @app.post("/settings/keywords/{keyword}/toggle")
     async def toggle_keyword(keyword: str, is_active: str = Form(...)) -> Response:
         db.toggle_keyword(keyword, is_active=is_active == "1")
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
     @app.post("/settings/blocked-keywords")
     async def add_blocked_keyword_route(keyword: str = Form(...)) -> Response:
         db.add_blocked_keyword(keyword.strip(), source="manual")
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
     @app.post("/settings/blocked-keywords/{keyword}/toggle")
     async def toggle_blocked_keyword_route(
         keyword: str, is_active: str = Form(...)
     ) -> Response:
         db.toggle_blocked_keyword(keyword, is_active=is_active == "1")
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
     @app.post("/settings/blocked-keywords/{keyword}/delete")
     async def delete_blocked_keyword_route(keyword: str) -> Response:
         db.delete_blocked_keyword(keyword)
-        return RedirectResponse(url="/settings", status_code=303)
+        return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
     @app.get("/parts/{repo_id:path}/analyze")
     async def part_analyze_get(repo_id: str) -> Response:
