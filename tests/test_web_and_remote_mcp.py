@@ -1613,3 +1613,49 @@ def test_settings_blocked_keywords_and_dashboard_org_tier_filter(tmp_path: Path)
         assert "anthropics/claude-quickstarts" in r_off.text
         assert "Anthropic" in r_off.text
         assert "random-user/community-tool" not in r_off.text
+
+
+def test_dashboard_official_brand_chip_bar_and_filtering(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    for rid in (
+        "google-gemini/gemini-cli",
+        "ChromeDevTools/chrome-devtools-mcp",
+        "anthropics/claude-quickstarts",
+        "random-user/tool",
+    ):
+        db.upsert_part(
+            PartRecord(
+                repo_id=rid,
+                url=f"https://github.com/{rid}",
+                status="ANALYZED",
+                scores=RubricScores(total_score=4.4),
+            )
+        )
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        r_default = client.get("/", headers=headers)
+        assert r_default.status_code == 200
+        assert "official-brand-bar" not in r_default.text
+        assert "org_brand=Google" in r_default.text
+
+        r_off = client.get("/?org_tier=official", headers=headers)
+        assert r_off.status_code == 200
+        assert "official-brand-bar" in r_off.text
+        assert "전체 공식 (3)" in r_off.text
+        assert "Google (2)" in r_off.text
+        assert "Anthropic (1)" in r_off.text
+
+        r_google = client.get("/?org_tier=official&org_brand=Google", headers=headers)
+        assert r_google.status_code == 200
+        assert "google-gemini/gemini-cli" in r_google.text
+        assert "ChromeDevTools/chrome-devtools-mcp" in r_google.text
+        assert "anthropics/claude-quickstarts" not in r_google.text
+        assert "random-user/tool" not in r_google.text

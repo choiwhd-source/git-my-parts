@@ -623,3 +623,22 @@ def test_blocked_keywords_crud(tmp_path: Path) -> None:
     assert db.list_active_blocked_keywords() == []
     assert db.delete_blocked_keyword("crypto") is True
     assert db.list_blocked_keywords() == []
+
+
+def test_official_brand_filter_and_counts(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    for rid in (
+        "google-gemini/gemini-cli",
+        "ChromeDevTools/chrome-devtools-mcp",
+        "anthropics/claude-quickstarts",
+        "random-user/tool",
+    ):
+        db.upsert_part(_make_part(repo_id=rid, status="ANALYZED"))
+
+    assert db.get_official_brand_counts() == [("Google", 2), ("Anthropic", 1)]
+    assert db.count_parts(org_brand="Google") == 2
+    assert {p.repo_id for p in db.list_parts(org_brand="Google")} == {
+        "google-gemini/gemini-cli",
+        "ChromeDevTools/chrome-devtools-mcp",
+    }

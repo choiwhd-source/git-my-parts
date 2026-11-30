@@ -37,6 +37,7 @@ from git_my_parts.models import (
     ScoringPolicy,
     classify_org_tier,
     derive_taxonomy_l1,
+    normalize_official_brand,
     validate_config_value,
 )
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
@@ -407,6 +408,7 @@ def create_web_app(
         needs_review: str = "",
         source: str = "",
         org_tier: str = "",
+        org_brand: str = "",
         sort: str = "score",
         page: str = "1",
         per_page: str = str(DEFAULT_PER_PAGE),
@@ -415,6 +417,9 @@ def create_web_app(
         valid_org_tier = (
             org_tier if org_tier in {"official", "verified", "official_or_verified"} else ""
         )
+        valid_org_brand = normalize_official_brand(org_brand)
+        if valid_org_brand and not valid_org_tier:
+            valid_org_tier = "official"
         per_page_int = _parse_positive_int(per_page, DEFAULT_PER_PAGE)
         if per_page_int not in ALLOWED_PER_PAGE:
             per_page_int = DEFAULT_PER_PAGE
@@ -428,6 +433,7 @@ def create_web_app(
             include_excluded=(status == "EXCLUDED"),
             source_track=source or None,
             org_tier=valid_org_tier or None,
+            org_brand=valid_org_brand or None,
         )
         total_pages = max(1, math.ceil(total_matched / per_page_int))
         safe_page = max(1, min(_parse_positive_int(page, 1), total_pages))
@@ -444,9 +450,19 @@ def create_web_app(
             include_excluded=(status == "EXCLUDED"),
             source_track=source or None,
             org_tier=valid_org_tier or None,
+            org_brand=valid_org_brand or None,
             sort_by=sort,
         )
         org_badges = {p.repo_id: classify_org_tier(p.repo_id) for p in parts}
+        show_brand_bar = valid_org_tier in {"official", "official_or_verified"} or bool(
+            valid_org_brand
+        )
+        official_brand_counts = (
+            db.get_official_brand_counts(include_excluded=(status == "EXCLUDED"))
+            if show_brand_bar
+            else []
+        )
+        official_total_count = sum(cnt for _, cnt in official_brand_counts)
         stats = db.get_catalog_stats()
         drop_explanations = {
             p.repo_id: info
@@ -479,6 +495,8 @@ def create_web_app(
                 params["source"] = source
             if valid_org_tier:
                 params["org_tier"] = valid_org_tier
+            if valid_org_brand:
+                params["org_brand"] = valid_org_brand
             if sort and sort != "score":
                 params["sort"] = sort
             return f"/?{urlencode(params)}"
@@ -511,6 +529,28 @@ def create_web_app(
             if target_needs_review:
                 params["needs_review"] = "1"
             return f"/?{urlencode(params)}" if params else "/"
+
+        def brand_url(target_brand: str = "") -> str:
+            params: dict[str, str | int] = {"org_tier": "official"}
+            if target_brand:
+                params["org_brand"] = target_brand
+            if q:
+                params["q"] = q
+            if status:
+                params["status"] = status
+            if component_type:
+                params["component_type"] = component_type
+            if min_stars:
+                params["min_stars"] = min_stars
+            if needs_review == "1":
+                params["needs_review"] = "1"
+            if source:
+                params["source"] = source
+            if sort and sort != "score":
+                params["sort"] = sort
+            if per_page_int != DEFAULT_PER_PAGE:
+                params["per_page"] = per_page_int
+            return f"/?{urlencode(params)}"
 
         reset_url = card_url()
         all_active = not status and needs_review != "1"
@@ -580,6 +620,7 @@ def create_web_app(
             or component_type
             or source
             or valid_org_tier
+            or valid_org_brand
             or min_stars > 0
             or needs_review == "1"
         )
@@ -589,6 +630,9 @@ def create_web_app(
             {
                 "parts": parts,
                 "org_badges": org_badges,
+                "official_brand_counts": official_brand_counts,
+                "official_total_count": official_total_count,
+                "brand_url": brand_url,
                 "stats": stats,
                 "stat_cards": stat_cards,
                 "has_active_filters": has_active_filters,
@@ -603,6 +647,7 @@ def create_web_app(
                 "needs_review": needs_review == "1",
                 "source": source,
                 "org_tier": valid_org_tier,
+                "org_brand": valid_org_brand,
                 "sort": sort,
                 "per_page": per_page_int,
                 "allowed_per_page": ALLOWED_PER_PAGE,

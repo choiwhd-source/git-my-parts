@@ -12,6 +12,7 @@ from git_my_parts.models import (
     DEFAULT_AWESOME_SEEDS,
     DEFAULT_SEED_KEYWORDS,
     DEFAULT_SYSTEM_CONFIG,
+    OFFICIAL_ENTERPRISE_ORGS,
     MissedViralLog,
     ModelTier,
     PartRecord,
@@ -19,6 +20,7 @@ from git_my_parts.models import (
     QuotaUsage,
     RubricScores,
     StaticMetrics,
+    get_official_brand_owners,
     get_org_tier_owners,
 )
 from git_my_parts.scorer.summarizer import normalize_problem_solved
@@ -648,6 +650,7 @@ class CatalogDB:
         include_excluded: bool = True,
         source_track: str | None = None,
         org_tier: str | None = None,
+        org_brand: str | None = None,
     ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
@@ -688,6 +691,12 @@ class CatalogDB:
                 f"LOWER(SUBSTR(repo_id, 1, INSTR(repo_id, '/') - 1)) IN ({placeholders})"
             )
             params.extend(owners)
+        if brand_owners := get_official_brand_owners(org_brand):
+            placeholders = ",".join("?" for _ in brand_owners)
+            clauses.append(
+                f"LOWER(SUBSTR(repo_id, 1, INSTR(repo_id, '/') - 1)) IN ({placeholders})"
+            )
+            params.extend(brand_owners)
         if query and query.strip():
             like = f"%{query.strip()}%"
             search_clauses = [
@@ -719,6 +728,7 @@ class CatalogDB:
         include_excluded: bool = True,
         source_track: str | None = None,
         org_tier: str | None = None,
+        org_brand: str | None = None,
     ) -> int:
         """Count catalog parts matching the same filter criteria as list_parts."""
         where_sql, params = self._build_list_parts_where(
@@ -730,6 +740,7 @@ class CatalogDB:
             include_excluded=include_excluded,
             source_track=source_track,
             org_tier=org_tier,
+            org_brand=org_brand,
         )
         sql = f"SELECT COUNT(*) FROM parts_catalog {where_sql}"
         with self.connect() as conn:
@@ -748,6 +759,7 @@ class CatalogDB:
         include_excluded: bool = True,
         source_track: str | None = None,
         org_tier: str | None = None,
+        org_brand: str | None = None,
         sort_by: str = "score",
     ) -> list[PartRecord]:
         """List catalog parts filtered by status, type, review flag, stars, or text."""
@@ -760,6 +772,7 @@ class CatalogDB:
             include_excluded=include_excluded,
             source_track=source_track,
             org_tier=org_tier,
+            org_brand=org_brand,
         )
         order_sql = _SORT_ORDER_SQL.get(sort_by, _SORT_ORDER_SQL["score"])
         safe_limit = max(1, limit)
@@ -769,6 +782,36 @@ class CatalogDB:
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [_row_to_part(r) for r in rows]
+
+    def get_official_brand_counts(
+        self, *, include_excluded: bool = False
+    ) -> list[tuple[str, int]]:
+        """Return (brand_name, count) pairs for official enterprise repos present in DB."""
+        owners = tuple(OFFICIAL_ENTERPRISE_ORGS.keys())
+        placeholders = ",".join("?" for _ in owners)
+        excl_clause = (
+            ""
+            if include_excluded
+            else (
+                "AND NOT (status = 'SKIPPED' AND "
+                "drop_reason IN ('user_excluded', 'marked_collection_noise')) "
+            )
+        )
+        sql = (
+            f"SELECT LOWER(SUBSTR(repo_id, 1, INSTR(repo_id, '/') - 1)) AS owner, "
+            f"COUNT(*) AS cnt "
+            f"FROM parts_catalog "
+            f"WHERE LOWER(SUBSTR(repo_id, 1, INSTR(repo_id, '/') - 1)) IN ({placeholders}) "
+            f"{excl_clause}"
+            f"GROUP BY owner"
+        )
+        counts: dict[str, int] = {}
+        with self.connect() as conn:
+            for row in conn.execute(sql, owners).fetchall():
+                brand = OFFICIAL_ENTERPRISE_ORGS.get(str(row["owner"]))
+                if brand:
+                    counts[brand] = counts.get(brand, 0) + int(row["cnt"])
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
     def delete_part(self, repo_id: str) -> bool:
         """Delete a part from parts_catalog, parts_fts, and clear child references."""

@@ -78,6 +78,15 @@
     <a href="{{ reset_url }}" class="badge" style="padding:7px 10px;font-size:0.82rem;">필터 초기화</a>
     {% endif %}
   </form>
+  {% if official_brand_counts %}
+  <div class="official-brand-bar" style="display:flex;gap:6px;align-items:center;overflow-x:auto;white-space:nowrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;">
+    <span style="color:var(--muted);flex-shrink:0;">공식 빅테크:</span>
+    <a href="{{ brand_url('') }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if not org_brand else '' }}">전체 공식 ({{ official_total_count }})</a>
+    {% for brand, cnt in official_brand_counts %}
+    <a href="{{ brand_url('' if org_brand == brand else brand) }}" style="padding:4px 10px;border-radius:999px;border:1px solid var(--border);text-decoration:none;flex-shrink:0;{{ 'background:var(--accent);color:#0f172a;font-weight:700;border-color:var(--accent);' if org_brand == brand else '' }}">{{ brand }} ({{ cnt }})</a>
+    {% endfor %}
+  </div>
+  {% endif %}
 </div>
 
 <div class="panel">
@@ -136,7 +145,7 @@
           {% endif %}
           {% set ot = org_badges.get(p.repo_id, ('COMMUNITY', '')) %}
           {% if ot[0] == 'ENTERPRISE_OFFICIAL' %}
-            <span class="src-tag" style="background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);">{{ ot[1] }} 공식</span>
+            <a href="{{ brand_url(ot[1]) }}" title="{{ ot[1] }} 공식 저장소만 보기" style="text-decoration:none;"><span class="src-tag" style="background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);">{{ ot[1] }} 공식</span></a>
           {% elif ot[0] == 'VERIFIED_TEAM' %}
             <span class="src-tag" style="background:rgba(167,139,250,0.14);color:#c4b5fd;border:1px solid rgba(167,139,250,0.3);">{{ ot[1] }}</span>
           {% endif %}

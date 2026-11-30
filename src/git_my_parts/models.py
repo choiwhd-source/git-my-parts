@@ -141,6 +141,25 @@ def get_org_tier_owners(org_tier: str | None) -> tuple[str, ...]:
     if org_tier == "official_or_verified":
         return tuple({*OFFICIAL_ENTERPRISE_ORGS.keys(), *VERIFIED_TEAM_ORGS.keys()})
     return ()
+
+
+def normalize_official_brand(brand: str | None) -> str:
+    """Return canonical official brand label if matched case-insensitively, else ''."""
+    raw = (brand or "").strip().lower()
+    if not raw:
+        return ""
+    for canonical in OFFICIAL_ENTERPRISE_ORGS.values():
+        if canonical.lower() == raw:
+            return canonical
+    return ""
+
+
+def get_official_brand_owners(brand: str | None) -> tuple[str, ...]:
+    """Return lowercase owner keys belonging to an official enterprise brand."""
+    canonical = normalize_official_brand(brand)
+    if not canonical:
+        return ()
+    return tuple(k for k, v in OFFICIAL_ENTERPRISE_ORGS.items() if v == canonical)
 MissCategory = Literal[
     "KEYWORD_BLIND_SPOT",
     "STAR_VELOCITY_SHORTFALL",
