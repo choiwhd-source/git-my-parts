@@ -33,6 +33,7 @@
   - `(spec-driven OR prd OR cursorrules OR claude-code OR architecture-decision-record) stars:>1000 pushed:>{TODAY - 180d} archived:false`
   - `(unity-mcp OR godot-mcp OR unreal-mcp OR gamedev) in:name,description stars:>1000 pushed:>{TODAY - 180d} archived:false`
 - **보조 수집:** 유명 `awesome-*` 큐레이션 레포지토리의 README 링크를 아래 **Track 2b (2단계 고속 수확)** 규격으로 파싱하여 스타/커밋 기준 통과 시 적재.
+- **쿼리별 균등 할당 (라운드로빈):** `EvergreenCollector.collect(limit)`는 각 도메인 쿼리에서 후보를 조회한 뒤 교차 중복을 제거하며 라운드로빈 순서로 `limit`건을 선발하여, 앞선 쿼리(`mcp-server`, `llm-agent`)가 뒤쪽 도메인(`embedded`, `spec-driven`, `gamedev`)을 굶기는(Starvation) 편향을 방지한다.
 - **우선순위:** `P2`
 
 #### Track 2b: Awesome 씨앗 리스트(Seed Lists) 동적 관리 및 2단계 고속 수확 사양

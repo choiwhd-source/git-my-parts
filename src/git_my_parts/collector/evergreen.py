@@ -1,7 +1,9 @@
 """Track 2: Evergreen proven-masterpiece collector and Awesome repo link extractor."""
 
 import logging
+import math
 import re
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -48,6 +50,37 @@ def build_evergreen_queries(
             f"in:name,description stars:>={niche_min_stars} pushed:>={cutoff} archived:false"
         ),
     ]
+
+
+def select_round_robin_items(
+    buckets: Sequence[Sequence[dict[str, object]]],
+    *,
+    limit: int,
+) -> list[dict[str, object]]:
+    """Select up to `limit` unique repos in round-robin order across query buckets."""
+    if limit <= 0 or not buckets:
+        return []
+    selected: list[dict[str, object]] = []
+    seen: set[str] = set()
+    pointers = [0] * len(buckets)
+    while len(selected) < limit:
+        progressed = False
+        for b_idx, bucket in enumerate(buckets):
+            while pointers[b_idx] < len(bucket):
+                item = bucket[pointers[b_idx]]
+                pointers[b_idx] += 1
+                key = str(item.get("full_name") or "").lower()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                selected.append(item)
+                progressed = True
+                break
+            if len(selected) >= limit:
+                break
+        if not progressed:
+            break
+    return selected
 
 
 def extract_awesome_github_repos(readme_text: str) -> list[str]:
@@ -259,7 +292,7 @@ class EvergreenCollector:
         self.max_backoff_seconds = max_backoff_seconds
 
     async def collect(self, *, limit: int = 20) -> list[str]:
-        """Run Evergreen queries and enqueue new proven repositories as P2 PENDING."""
+        """Run Evergreen queries and enqueue new proven repositories in round-robin order."""
         default_min = int(
             self.db.get_config("gate.min_stars.default", str(DEFAULT_MIN_STARS))
             or DEFAULT_MIN_STARS
@@ -272,54 +305,60 @@ class EvergreenCollector:
             niche_min_stars=niche_min,
             reference_date=datetime.now(tz=UTC).date(),
         )
+        if limit <= 0 or not queries:
+            return []
 
         headers = {"User-Agent": "git-my-parts-evergreen"}
         if self.github_token:
             headers["Authorization"] = f"Bearer {self.github_token}"
 
-        queued: list[str] = []
+        per_query_fetch = min(20, max(5, math.ceil(limit / len(queries)) * 2))
+        buckets: list[list[dict[str, object]]] = []
         async with httpx.AsyncClient(
             timeout=15.0,
             headers=headers,
             transport=self.transport,
         ) as client:
             for q in queries:
-                if len(queued) >= limit:
-                    break
                 try:
                     items = await search_github_repositories(
                         client,
                         q,
-                        per_page=min(20, limit - len(queued)),
+                        per_page=per_query_fetch,
                         max_backoff_seconds=self.max_backoff_seconds,
                     )
                 except GitHubRateLimitError as exc:
                     logger.warning(
-                        "EvergreenCollector stopped early due to GitHub rate limit (queued=%d): %s",
-                        len(queued),
+                        "EvergreenCollector stopped early due to GitHub rate limit "
+                        "(queries_fetched=%d/%d): %s",
+                        len(buckets),
+                        len(queries),
                         exc,
                     )
                     break
-                for item in items:
-                    if len(queued) >= limit:
-                        break
-                    repo_id = str(item["full_name"])
-                    if self.db.get_part(repo_id) is not None:
-                        continue
-                    self.db.upsert_part(
-                        PartRecord(
-                            repo_id=repo_id,
-                            url=str(item["html_url"]),
-                            default_branch=str(item.get("default_branch", "main")),
-                            source_track="evergreen",
-                            priority="P2",
-                            status="PENDING",
-                            static_metrics=StaticMetrics(
-                                stars=int(item.get("stargazers_count", 0)),
-                                forks=int(item.get("forks_count", 0)),
-                                main_language=str(item.get("language") or "Unknown"),
-                            ),
-                        )
-                    )
-                    queued.append(repo_id)
+                fresh_items = [
+                    item for item in items if self.db.get_part(str(item["full_name"])) is None
+                ]
+                buckets.append(fresh_items)
+
+        selected = select_round_robin_items(buckets, limit=limit)
+        queued: list[str] = []
+        for item in selected:
+            repo_id = str(item["full_name"])
+            self.db.upsert_part(
+                PartRecord(
+                    repo_id=repo_id,
+                    url=str(item["html_url"]),
+                    default_branch=str(item.get("default_branch", "main")),
+                    source_track="evergreen",
+                    priority="P2",
+                    status="PENDING",
+                    static_metrics=StaticMetrics(
+                        stars=int(item.get("stargazers_count", 0)),
+                        forks=int(item.get("forks_count", 0)),
+                        main_language=str(item.get("language") or "Unknown"),
+                    ),
+                )
+            )
+            queued.append(repo_id)
         return queued

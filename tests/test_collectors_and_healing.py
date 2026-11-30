@@ -457,3 +457,95 @@ async def test_github_rate_limit_graceful_degradation_and_healing_isolation(
     assert h_stats.checked == 2
     assert h_stats.still_provisional == 1
     assert h_stats.upgraded == 1
+
+
+async def test_evergreen_collector_round_robin_fair_allocation(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        idx = 0
+        for i, needle in enumerate(
+            ("mcp-server", "llm-agent", "local-llm", "embedded", "spec-driven", "unity-mcp")
+        ):
+            if needle in q:
+                idx = i
+                break
+        items = [
+            {
+                "full_name": f"q{idx}/repo-{j}",
+                "html_url": f"https://github.com/q{idx}/repo-{j}",
+                "default_branch": "main",
+                "stargazers_count": 3000 - j,
+                "forks_count": 100,
+                "language": "Python",
+            }
+            for j in range(5)
+        ]
+        if idx in (0, 1):
+            items.insert(
+                0,
+                {
+                    "full_name": "shared/mcp-agent",
+                    "html_url": "https://github.com/shared/mcp-agent",
+                    "default_branch": "main",
+                    "stargazers_count": 4000,
+                    "forks_count": 200,
+                    "language": "Python",
+                },
+            )
+        return httpx.Response(200, json={"items": items})
+
+    evergreen = EvergreenCollector(
+        db=db,
+        transport=httpx.MockTransport(handler),
+        max_backoff_seconds=0.01,
+    )
+    queued = await evergreen.collect(limit=12)
+    assert len(queued) == 12
+    assert queued.count("shared/mcp-agent") == 1
+    prefixes = {rid.split("/", 1)[0] for rid in queued if rid != "shared/mcp-agent"}
+    assert prefixes == {"q0", "q1", "q2", "q3", "q4", "q5"}
+
+
+async def test_evergreen_collector_round_robin_backfills_when_some_queries_empty(
+    tmp_path: Path,
+) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        if "mcp-server" in q:
+            tag = "q0"
+        elif "unity-mcp" in q:
+            tag = "q5"
+        else:
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "full_name": f"{tag}/item-{j}",
+                        "html_url": f"https://github.com/{tag}/item-{j}",
+                        "default_branch": "main",
+                        "stargazers_count": 2500,
+                        "forks_count": 50,
+                        "language": "Python",
+                    }
+                    for j in range(5)
+                ]
+            },
+        )
+
+    evergreen = EvergreenCollector(
+        db=db,
+        transport=httpx.MockTransport(handler),
+        max_backoff_seconds=0.01,
+    )
+    queued = await evergreen.collect(limit=8)
+    assert len(queued) == 8
+    assert sum(1 for r in queued if r.startswith("q0/")) == 4
+    assert sum(1 for r in queued if r.startswith("q5/")) == 4
