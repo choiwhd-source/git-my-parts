@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
 ```
 
 - **0토큰 `org_tier` 빅테크·공식 기관 분류 및 대시보드 필터:** `repo_id`의 `owner`를 정적 화이트리스트(`ENTERPRISE_OFFICIAL`, `VERIFIED_TEAM`, `COMMUNITY`)로 0토큰 분류하고, `CatalogDB.list_parts(org_tier=...)` 및 웹 대시보드에서 공식/검증 기관 필터와 배지를 제공한다.
+- **오답노트(`missed_viral_logs`) 자동 해소 규격:** `RECENT_VIRAL_TIMING`(`auto:normal_timing`) 및 `STAR_VELOCITY_SHORTFALL`(`auto:star_gate_by_design`)은 기록 시 즉시 `status = 'RESOLVED'`로 저장해 비조치 노이즈를 차단하며, `CatalogDB.add_keyword()`로 새 수집 키워드 추가 시 일치하는 토픽을 가진 `OPEN` `KEYWORD_BLIND_SPOT` 행을 자동 `RESOLVED`(`keyword_added:<kw>`)로 전환한다.
 
 - **기본 `system_config` 시드 키:**
   - `threshold.is_valuable.default` = `'0.70'`
