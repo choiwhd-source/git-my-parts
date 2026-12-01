@@ -108,7 +108,7 @@
 
 ## 3. 문서 구성 및 상세 명세서 체계 (`docs/`)
 
-본 프로젝트의 상세 설계는 역할과 파이프라인 단계에 따라 아래 4개의 명세서로 분할 관리된다.
+본 프로젝트의 상세 설계는 역할과 파이프라인 단계에 따라 아래 5개의 문서로 분할 관리된다.
 
 1. **[01_COLLECTOR_AND_PREPROCESSOR_SPEC.md](file:///D:/project/git-my-parts/docs/01_COLLECTOR_AND_PREPROCESSOR_SPEC.md)**
    - 언어 제한 없는 3-Track 수집 기준(Quality Gate), Git Trees API 기반 ≤250개 경로 압축 알고리즘, 의존성 무게 정적 계산, README 다이어트 규칙.
@@ -118,6 +118,8 @@
    - 부품(Parts) 중심 SQLite DDL 스키마, 저자원(1GB RAM 서버 호환) 하이브리드 검색(`FTS5` 키워드 + 벡터 유사도 + 7대 루브릭 목적별 동적 리랭킹) 수식, 기존 `github_trend_vault` 시드 마이그레이션 규격.
 4. **[04_MCP_SERVER_AND_EXTRACTOR_ARCH.md](file:///D:/project/git-my-parts/docs/04_MCP_SERVER_AND_EXTRACTOR_ARCH.md)**
    - 수집/채점 데몬과 MCP 서버의 런타임 분리 구조, `FastMCP` 기반 3대 툴 인터페이스, 대용량 코드 컨텍스트 폭발을 방지하는 스마트 코드 슬라이싱(AST/심볼 추출) 및 로컬 캐싱, Oracle VPS 원격 MCP·경량 Web 관리 콘솔 아키텍처.
+5. **[07_ANALYSIS_AND_CLASSIFICATION_REVIEW.md](docs/00_MASTER_PLAN.md)**
+   - GitHub 프로젝트 분석 5대 방법론·`deepwiki-open` 비교 및 EGM 4대 관점 감사 결과를 바탕으로 한 Phase 5(근거 기반 분석 · 0토큰 다중 분류 · 가중치 하이브리드 검색) 실행 설계서 및 통합 영향 범위 지도.
 
 ---
 
@@ -136,7 +138,7 @@
 
 ---
 
-## 5. 단계별 개발 로드맵 (MVP 4주 + Phase 4 확장)
+## 5. 단계별 개발 로드맵 (MVP 4주 + Phase 4~5 확장)
 
 ### Phase 1 (1~2주차, MVP): 0토큰 전처리 및 Stage 2a/3a/3b 채점 파이프라인 구축
 *   프로젝트 초기 세팅(`pyproject.toml`, SQLite 스키마 초기화) 및 GitHub API 연동 (`Git Trees API` ≤250개 압축기, README 다이어트, 의존성 무게 파서 구현).
@@ -157,3 +159,11 @@
 *   **경량 Web 관리 콘솔 (`src/git_my_parts/web/`):** `FastAPI + Jinja2/HTMX` 기반 인증 보호 웹 UI 구축 — 카탈로그 검색·필터(`ANALYZED`/`PENDING`/`SKIPPED`/`needs_review`), 개별 부품 정보(분류·요약·키워드·`core_*_paths`·중복 대표) 수정 및 상태 승격/제외, `system_config`(`min_stars` 등)·`dynamic_keywords` 편집, 수동 URL 즉시 분석 및 `missed_viral_logs` 오답노트 열람.
 *   **Oracle VPS 무인 운영 (`deploy/`):** `systemd` 서비스(`gmp-mcp.service`, `gmp-web.service`, `MemoryMax=600M`) 및 `systemd timer`(`gmp-crawl.timer`로 `gmp crawl` → `gmp heal` 주기 실행) 구성.
 *   **월간 자가 진화 & 알림:** 월간 Self-Audit 4대 지표 SQL 집계 및 `Gemini Flash` 보강 제안 리포트 생성(웹 콘솔 반영 및 선택적 Telegram 알림).
+
+### Phase 5 (차기 고도화): 근거 기반 분석 · 0토큰 다중 분류 · 가중치 하이브리드 검색 업그레이드
+> 상세 설계, Keep/Modify/Drop 판정, 통합 영향 범위 지도 및 Eval-Gated 실행 절차는 **[07_ANALYSIS_AND_CLASSIFICATION_REVIEW.md](docs/00_MASTER_PLAN.md)**를 따른다.
+
+*   **Phase 0 (평가 베이스라인 고정):** `eval/datasets/`에 `overrated`/`underrated`/복합 도메인/구체 기능 쿼리 20~30건을 추가하고 현재 Recall@5·MRR·분류 정확도 베이스라인 실측.
+*   **Phase 1 (0토큰 다중 분류 · 기술 스택 + 가중치 FTS5):** `Decision 1` 확률 분포에서 `secondary_taxonomy_l2` 0토큰 수확, `_parse_manifest_packages()` 보존 기반 0토큰 `tech_stack`, README 기능 지문(`capability_index_text`) 0토큰 수확, `parts_fts` 멱등 재구축 및 `bm25()` 컬럼별 가중치, `build_embed_text()` 단일 헬퍼 통합.
+*   **Phase 2 (조건부 Micro-Probe · 요약 근거 주입):** 기존 `CodeFetcher` + `slicer.py(outline)`(64KB 캡, 429 가드)를 재사용해 짧은 README(`<600자`)/P0 레포 Pre-Stage 3a 1파일 프로브 및 통과 레포 요약 시 `core_*_paths` 1~2개 근거 주입, `[차별점]` 1줄 + `SUMMARY_MAX_OUTPUT_TOKENS=1536` 반영.
+*   **Phase 3 (점진 백필 & 정량 검증):** `profile_version` 기반 `gmp heal` 잔여 할당량 소량 백필(20~30건/일, P0 20% 예약 보호) 및 실제 `data/parts_catalog.db` Grounded Real-Data Gate 검증.
