@@ -35,15 +35,18 @@
   - 단일 언급 후보는 Reddit 다수 서브레딧을 라운드로빈 통합 풀 1개로 묶어 HN / Reddit / Lobste.rs 3대 소스 간 균형 라운드로빈으로 선발한다.
   - `community_source` 컬럼(`HN 180pts`, `r/LocalLLaMA 95↑`, `Lobsters 42↑`)을 기록하며, GitHub 메타 조회 상한 `min(limit * 5, 50)` 내에서 `gate.min_stars.community = 1000` (최근 90일 커밋, 비아카이브·비포크)을 적용한다.
 
-### Track 1c: 큐레이션 피드 수집기 (`CuratedFeedCollector`, RSS/Atom + Trendshift)
+### Track 1c: 큐레이션 피드 수집기 (`CuratedFeedCollector`, RSS/Atom + Trendshift + GitTrend)
 - **목적:** 로그인·헤드리스 브라우저 없이 1GB VPS에서 0토큰으로 주요 테크 큐레이터·트렌딩 피드에서 검증된 GitHub 오픈소스를 정기 수집해 `PENDING (P1)` 큐에 적재한다.
-- **기본 8개 소스 (`system_config`의 `curated.feeds`로 동적 관리):**
-  - `GH Trending Weekly`, `GH Trending Monthly` (`mshibanami/GitHubTrendingRSS`), `GeekNews` (`news.hada.io/rss/news`), `Simon Willison` (`simonwillison.net/atom/everything/`), `Latent Space` (`latent.space/feed`), `Changelog News` (`changelog.com/news/feed`), `GitHub Blog AI` (`github.blog/ai-and-ml/feed/`), `Trendshift` (`trendshift.io/`).
+- **기본 24개 소스 (`system_config`의 `curated.feeds`로 동적 관리):**
+  - RSS/Atom/웹 8종: `GH Trending Weekly`, `GH Trending Monthly` (`mshibanami/GitHubTrendingRSS`), `GeekNews` (`news.hada.io/rss/news`), `Simon Willison` (`simonwillison.net/atom/everything/`), `Latent Space` (`latent.space/feed`), `Changelog News` (`changelog.com/news/feed`), `GitHub Blog AI` (`github.blog/ai-and-ml/feed/`), `Trendshift` (`trendshift.io/`).
+  - `gittrend.io` `/best/*` 15종: `ai-agent`, `ai-workflow`, `ai-skills`, `ai-coding-assistant`, `mcp`, `local-llm`, `ai-memory`, `headless-browser`, `game-development`, `ui-components`, `design-system`, `iot`, `self-hosted`, `rag`, `static-analysis`.
+  - `gittrend.io` 신생 급상승 1종: `GitTrend Rising` (`/rising`).
 - **파싱 · 필터링 · 장애 격리 · 선발 규칙:**
-  - Python 표준 라이브러리 `xml.etree.ElementTree`로 RSS 2.0(`<item>`) / Atom(`<entry>`)을 파싱하고, 비XML 응답(`Trendshift` HTML 등)은 `extract_github_repos_from_text()`로 폴백 추출한다.
-  - 피드당 최대 30개 아이템, 아이템당 최대 3개 레포 추출 상한으로 장문 글 도배를 차단하며, 개별 피드 타임아웃/오류 시 해당 피드만 격리 스킵한다.
-  - 범용 피드(`GH Trending`, `Changelog News`, `GitHub Blog AI`)에는 단어 경계(`\b`) 관심 키워드 필터를 추가 적용하고, 모든 후보는 `gate.min_stars.community = 1000` (최근 90일 커밋, 비아카이브·비포크)을 통과해야 적재한다.
-  - 다중 피드 중복 언급(`mentions >= 2`) 레포를 최우선 승격한 뒤 피드 간 라운드로빈으로 균형 선발하고, `community_source`에 피드 라벨(예: `GeekNews`, `GH Trending Weekly`)을 기록한다.
+  - Python 표준 라이브러리 `xml.etree.ElementTree`로 RSS 2.0(`<item>`) / Atom(`<entry>`)을 파싱한다.
+  - 비XML(HTML) 응답(`Trendshift`, `gittrend.io` 등)은 Schema.org `@type: ItemList` JSON-LD를 최우선 추출하고, 없을 경우 `/repo/{owner}/{repo}` 상대 경로 및 `github.com/{owner}/{repo}` 링크 폴백을 적용한다(1.5MB 상한).
+  - 동일 호스트(`gittrend.io` 등) 연속 요청 시 **1.5초 딜레이**를 적용해 Cloudflare `429`를 방어하며, 피드당 최대 30개 아이템, 아이템당 최대 3개 레포 추출 상한 및 피드별 장애 격리 스킵을 적용한다.
+  - `gittrend.io/best/` URL 패턴 및 고선별 큐레이터 피드는 키워드 필터를 자동 면제하고, 범용 피드(`GH Trending`, `Changelog News`, `GitHub Blog AI`, `GitTrend Rising`)에는 단어 경계(`\b`) 관심 키워드 필터를 추가 적용한다. 모든 후보는 `gate.min_stars.community = 1000` (최근 90일 커밋, 비아카이브·비포크)을 통과해야 적재한다.
+  - 다중 피드 중복 언급(`mentions >= 2`) 레포를 최우선 승격한 뒤 피드 간 라운드로빈으로 균형 선발하고, `community_source`에 피드 라벨(예: `GeekNews`, `GitTrend AI Agent`)을 기록한다.
 
 ### Track 2: 검증된 명작(Evergreen) 수집기 (매주 일요일 03:00 KST)
 - **목적:** 예전부터 검증되었고 현재도 활발히 유지보수되는 핵심 오픈소스 및 실무 기획/설계 방법론 확보

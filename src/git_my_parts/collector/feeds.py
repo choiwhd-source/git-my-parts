@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 from git_my_parts.collector.community import (
+    _NON_REPO_OWNERS,
     COMMUNITY_RECENCY_DAYS,
     GITHUB_META_PROBE_MAX,
     CommunityCandidate,
@@ -35,10 +40,33 @@ logger = logging.getLogger("uvicorn.error")
 
 MAX_ITEMS_PER_FEED = 30
 MAX_REPOS_PER_FEED_ITEM = 3
-MAX_HTML_FALLBACK_BYTES = 524_288
+MAX_HTML_FALLBACK_BYTES = 1_572_864
+SAME_HOST_DELAY_SECONDS = 1.5
 CURATOR_EXEMPT_LABELS: frozenset[str] = frozenset(
-    {"geeknews", "simon willison", "latent space", "trendshift"}
+    {
+        "geeknews",
+        "simon willison",
+        "latent space",
+        "trendshift",
+    }
 )
+
+
+def _is_keyword_exempt_feed(feed: FeedSource) -> bool:
+    """Return True for curated feeds or /best/* category pages exempt from keyword filtering."""
+    if feed.label.strip().lower() in CURATOR_EXEMPT_LABELS:
+        return True
+    return "gittrend.io/best/" in feed.url.lower()
+
+_JSONLD_SCRIPT_RE = re.compile(
+    r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+    re.DOTALL | re.IGNORECASE,
+)
+_RELATIVE_REPO_HREF_RE = re.compile(
+    r"href=[\"']/repo[s]?/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[\"']"
+)
+_REPO_SEGMENT_RE = re.compile(r"/repo[s]?/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+_OWNER_REPO_NAME_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
 
 
 class FeedSource(BaseModel):
@@ -102,6 +130,68 @@ def _extract_xml_item_text(item: ET.Element) -> tuple[str, str]:
     return title_text, full_body
 
 
+def _normalize_repo_pair(owner: str, repo: str) -> str | None:
+    o = owner.strip()
+    r = repo.strip().rstrip(").,;\"'").removesuffix(".git")
+    if not o or not r or o.lower() in _NON_REPO_OWNERS:
+        return None
+    return f"{o}/{r}"
+
+
+def _extract_repos_from_jsonld_itemlist(html: str) -> list[str]:
+    """Extract canonical 'owner/repo' entries from Schema.org ItemList JSON-LD blocks."""
+    repos: list[str] = []
+    seen: set[str] = set()
+    for block in _JSONLD_SCRIPT_RE.findall(html):
+        try:
+            payload = json.loads(block.strip())
+        except json.JSONDecodeError:
+            continue
+        objects = payload if isinstance(payload, list) else [payload]
+        for obj in objects:
+            if not isinstance(obj, dict) or obj.get("@type") != "ItemList":
+                continue
+            elems = obj.get("itemListElement")
+            if not isinstance(elems, list):
+                continue
+            for elem in elems:
+                if not isinstance(elem, dict):
+                    continue
+                item = elem.get("item") if isinstance(elem.get("item"), dict) else {}
+                candidate_url = str(elem.get("url") or item.get("url") or "")
+                candidate_name = str(elem.get("name") or item.get("name") or "")
+                repo_id: str | None = None
+                seg_match = _REPO_SEGMENT_RE.search(candidate_url)
+                if seg_match:
+                    repo_id = _normalize_repo_pair(seg_match.group(1), seg_match.group(2))
+                if repo_id is None and candidate_name:
+                    name_match = _OWNER_REPO_NAME_RE.match(candidate_name.strip())
+                    if name_match:
+                        repo_id = _normalize_repo_pair(name_match.group(1), name_match.group(2))
+                if repo_id is None:
+                    continue
+                key = repo_id.lower()
+                if key not in seen:
+                    seen.add(key)
+                    repos.append(repo_id)
+    return repos
+
+
+def _extract_repos_from_relative_repo_links(html: str) -> list[str]:
+    """Extract canonical 'owner/repo' entries from relative '/repo/owner/repo' hrefs."""
+    repos: list[str] = []
+    seen: set[str] = set()
+    for match in _RELATIVE_REPO_HREF_RE.finditer(html):
+        repo_id = _normalize_repo_pair(match.group(1), match.group(2))
+        if repo_id is None:
+            continue
+        key = repo_id.lower()
+        if key not in seen:
+            seen.add(key)
+            repos.append(repo_id)
+    return repos
+
+
 def parse_feed_candidates(
     body: str,
     *,
@@ -114,10 +204,29 @@ def parse_feed_candidates(
 
     candidates: list[CommunityCandidate] = []
     seen_repos: set[str] = set()
+    items: list[ET.Element] = []
     try:
         root = ET.fromstring(body.strip())
+        if _local_tag(root.tag) in {"rss", "feed", "rdf"}:
+            items = [el for el in root.iter() if _local_tag(el.tag) in {"item", "entry"}]
     except ET.ParseError:
-        for repo_id in extract_github_repos_from_text(body[:MAX_HTML_FALLBACK_BYTES]):
+        items = []
+
+    if not items:
+        trimmed = body[:MAX_HTML_FALLBACK_BYTES]
+        raw_repos = _extract_repos_from_jsonld_itemlist(trimmed)
+        if not raw_repos:
+            combined: list[str] = []
+            seen_raw: set[str] = set()
+            for r in (
+                *_extract_repos_from_relative_repo_links(trimmed),
+                *extract_github_repos_from_text(trimmed),
+            ):
+                if r.lower() not in seen_raw:
+                    seen_raw.add(r.lower())
+                    combined.append(r)
+            raw_repos = combined
+        for repo_id in raw_repos:
             if require_keyword_match and not matches_community_interests(repo_id):
                 continue
             key = repo_id.lower()
@@ -133,7 +242,6 @@ def parse_feed_candidates(
             )
         return candidates[:MAX_ITEMS_PER_FEED]
 
-    items = [el for el in root.iter() if _local_tag(el.tag) in {"item", "entry"}]
     for item in items[:MAX_ITEMS_PER_FEED]:
         title_text, full_body = _extract_xml_item_text(item)
         if require_keyword_match and not matches_community_interests(f"{title_text} {full_body}"):
@@ -202,10 +310,12 @@ class CuratedFeedCollector:
         *,
         github_token: str = "",
         transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None,
+        same_host_delay_seconds: float = SAME_HOST_DELAY_SECONDS,
     ) -> None:
         self.db = db
         self.github_token = github_token
         self.transport = transport
+        self.same_host_delay_seconds = same_host_delay_seconds
 
     async def _fetch_feed_bucket(
         self,
@@ -219,7 +329,7 @@ class CuratedFeedCollector:
                     "CuratedFeed %s returned HTTP %s (skipped)", feed.label, resp.status_code
                 )
                 return []
-            require_kw = feed.label.strip().lower() not in CURATOR_EXEMPT_LABELS
+            require_kw = not _is_keyword_exempt_feed(feed)
             return parse_feed_candidates(
                 resp.text,
                 feed_label=feed.label,
@@ -248,12 +358,17 @@ class CuratedFeedCollector:
 
         feed_headers = {"User-Agent": "git-my-parts-feeds/0.1"}
         raw_buckets: list[list[CommunityCandidate]] = []
+        seen_hosts: set[str] = set()
         async with httpx.AsyncClient(
             timeout=12.0,
             headers=feed_headers,
             transport=self.transport,
         ) as feed_client:
             for feed in feeds:
+                host = urlparse(feed.url).netloc.lower()
+                if host in seen_hosts and self.same_host_delay_seconds > 0:
+                    await asyncio.sleep(self.same_host_delay_seconds)
+                seen_hosts.add(host)
                 bucket = await self._fetch_feed_bucket(feed_client, feed)
                 if bucket:
                     raw_buckets.append(bucket)

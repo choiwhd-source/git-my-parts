@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
   - `gate.min_stars.niche` = `'1000'`
   - `gate.min_stars.community` = `'1000'`
   - `community.subreddits` = `'ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,embedded,programming,selfhosted'`
-  - `curated.feeds` = `DEFAULT_CURATED_FEEDS` (8개 기본 RSS/Atom/Trendshift 소스)
+  - `curated.feeds` = `DEFAULT_CURATED_FEEDS` (24개 기본 RSS/Atom/Trendshift/GitTrend 소스)
   - `dedup.cosine_threshold` = `'0.90'`
   - `search.bm25_k` = `'2.0'`
   - `search.fusion_mode` = `'linear'` (`'linear'` | `'rrf'`)

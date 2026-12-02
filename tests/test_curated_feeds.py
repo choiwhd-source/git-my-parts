@@ -243,3 +243,125 @@ def test_settings_curated_feeds_routes(tmp_path: Path) -> None:
         scoring_page = client.get("/settings?tab=scoring", headers=headers)
         assert scoring_page.status_code == 200
         assert "curated.feeds" not in scoring_page.text
+
+
+def test_parse_feed_candidates_jsonld_itemlist_and_relative_repo_fallback() -> None:
+    jsonld_html = """<!doctype html><html><head>
+    <script type="application/ld+json">{"@type":"BreadcrumbList","itemListElement":[]}</script>
+    <script type="application/ld+json">{
+      "@context":"https://schema.org",
+      "@type":"ItemList",
+      "itemListElement":[
+        {"@type":"ListItem","position":1,"url":"https://gittrend.io/repo/org/agent-core","name":"org/agent-core"},
+        {"@type":"ListItem","position":2,"url":"https://gittrend.io/repo/org/cooking-app","name":"org/cooking-app"}
+      ]
+    }</script>
+    </head><body><a href="/repo/org/ignored-when-jsonld-present">x</a></body></html>"""
+
+    # Keyword-exempt (/best/ai-agent) keeps all ItemList entries
+    exempt = parse_feed_candidates(
+        jsonld_html, feed_label="GitTrend AI Agent", require_keyword_match=False
+    )
+    assert [c.repo_id for c in exempt] == ["org/agent-core", "org/cooking-app"]
+
+    # Keyword-filtered (/rising) keeps only matching repo names
+    filtered = parse_feed_candidates(
+        jsonld_html, feed_label="GitTrend Rising", require_keyword_match=True
+    )
+    assert [c.repo_id for c in filtered] == ["org/agent-core"]
+
+    # Fallback to relative /repo/owner/repo links when no ItemList JSON-LD exists
+    rel_html = """<html><body>
+      <a href="/repo/foo/mcp-bridge">mcp-bridge</a>
+      <a href="/repo/topics/ignored">ignored</a>
+    </body></html>"""
+    rel_cands = parse_feed_candidates(
+        rel_html, feed_label="GitTrend AI Skills", require_keyword_match=False
+    )
+    assert [c.repo_id for c in rel_cands] == ["foo/mcp-bridge"]
+
+
+async def test_curated_feed_collector_same_host_delay_and_rising_cross_promotion(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    db.set_config(
+        "curated.feeds",
+        (
+            "GitTrend AI Agent|https://gittrend.io/best/ai-agent\n"
+            "GitTrend Rising|https://gittrend.io/rising"
+        ),
+        source="test",
+    )
+    recent_iso = (datetime.now(tz=UTC) - timedelta(days=3)).isoformat().replace("+00:00", "Z")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "gittrend.io/best/ai-agent" in url:
+            return httpx.Response(
+                200,
+                text="""<script type="application/ld+json">{
+                  "@type":"ItemList",
+                  "itemListElement":[
+                    {"@type":"ListItem","url":"https://gittrend.io/repo/best/only-best"},
+                    {"@type":"ListItem","url":"https://gittrend.io/repo/shared/rising-agent"}
+                  ]
+                }</script>""",
+            )
+        if "gittrend.io/rising" in url:
+            return httpx.Response(
+                200,
+                text="""<script type="application/ld+json">{
+                  "@type":"ItemList",
+                  "itemListElement":[
+                    {"@type":"ListItem","url":"https://gittrend.io/repo/shared/rising-agent"},
+                    {"@type":"ListItem","url":"https://gittrend.io/repo/noise/recipe-box"}
+                  ]
+                }</script>""",
+            )
+        if "api.github.com/repos/" in url:
+            repo_id = url.split("api.github.com/repos/", 1)[1]
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": repo_id,
+                    "html_url": f"https://github.com/{repo_id}",
+                    "stargazers_count": 2000,
+                    "forks_count": 100,
+                    "language": "Python",
+                    "archived": False,
+                    "fork": False,
+                    "pushed_at": recent_iso,
+                },
+            )
+        return httpx.Response(404)
+
+    collector = CuratedFeedCollector(
+        db=db,
+        transport=httpx.MockTransport(handler),
+        same_host_delay_seconds=1.5,
+    )
+    with patch("git_my_parts.collector.feeds.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        queued = await collector.collect(limit=10)
+
+    # Sleep called once before the second gittrend.io request
+    mock_sleep.assert_awaited_once_with(1.5)
+    # shared/rising-agent appeared in both /best/ai-agent and /rising -> promoted first
+    assert queued == ["shared/rising-agent", "best/only-best"]
+
+
+def test_is_keyword_exempt_feed_matches_gittrend_best_urls() -> None:
+    from git_my_parts.collector.feeds import _is_keyword_exempt_feed
+
+    assert _is_keyword_exempt_feed(
+        FeedSource(label="Custom IoT", url="https://gittrend.io/best/iot")
+    ) is True
+    assert _is_keyword_exempt_feed(
+        FeedSource(label="GitTrend Rising", url="https://gittrend.io/rising")
+    ) is False
+    assert _is_keyword_exempt_feed(
+        FeedSource(label="GH Trending Weekly", url="https://example.com/weekly.xml")
+    ) is False
