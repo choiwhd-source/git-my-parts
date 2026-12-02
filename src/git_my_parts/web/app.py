@@ -966,10 +966,15 @@ def create_web_app(
             return RedirectResponse(
                 url=f"/settings?tab=scoring&harvest_notice={msg}", status_code=303
             )
-        target_tab = "sources" if spec.key == "community.subreddits" else "scoring"
+        target_tab = (
+            "sources"
+            if spec.key in {"community.subreddits", "curated.feeds"}
+            else "scoring"
+        )
         db.set_config(spec.key, spec.default, source="seed")
         suffix = await _maybe_auto_rescore_notice(spec.key)
-        msg = quote(f"기본값으로 복원했습니다: {spec.key} = {spec.default}{suffix}")
+        summary = spec.key if spec.key == "curated.feeds" else f"{spec.key} = {spec.default}"
+        msg = quote(f"기본값으로 복원했습니다: {summary}{suffix}")
         return RedirectResponse(
             url=f"/settings?tab={target_tab}&harvest_notice={msg}", status_code=303
         )
