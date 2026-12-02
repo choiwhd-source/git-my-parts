@@ -16,6 +16,7 @@ from eval.runner import (
 from git_my_parts.collector.community import CommunityCollector
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import AwesomeSeedHarvester, EvergreenCollector
+from git_my_parts.collector.feeds import CuratedFeedCollector
 from git_my_parts.collector.migration import migrate_vault_seed
 from git_my_parts.collector.trending import TrendCollector
 from git_my_parts.config import get_settings
@@ -61,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     crawl_parser.add_argument(
         "--track",
-        choices=["trend", "evergreen", "community", "seeds", "all"],
+        choices=["trend", "evergreen", "community", "feeds", "seeds", "all"],
         default="all",
         help="Collection track to execute",
     )
@@ -204,6 +205,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             c_col = CommunityCollector(db=db, github_token=settings.github_token)
             c_limit = min(args.limit, 10) if args.track == "all" else args.limit
             result["community"] = asyncio.run(c_col.collect(limit=c_limit))
+        if args.track in {"feeds", "all"}:
+            f_col = CuratedFeedCollector(db=db, github_token=settings.github_token)
+            f_limit = min(args.limit, 10) if args.track == "all" else args.limit
+            result["feeds"] = asyncio.run(f_col.collect(limit=f_limit))
         if args.track in {"seeds", "all"}:
             harvester = AwesomeSeedHarvester(db=db, github_token=settings.github_token)
             s_limit = min(args.limit, 10) if args.track == "all" else args.limit

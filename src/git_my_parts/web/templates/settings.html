@@ -44,6 +44,36 @@
 </div>
 
 <div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+    <h3 style="margin:0;">Curated Feeds (RSS / Atom · {{ tab_counts.feeds }})</h3>
+    {% if curated_feeds_modified %}
+    <form method="post" action="/settings/config/curated.feeds/reset">
+      <button type="submit" class="secondary" style="padding:4px 10px;font-size:0.8rem;">Reset Default</button>
+    </form>
+    {% endif %}
+  </div>
+  <p style="color:var(--muted);font-size:0.84rem;margin-top:0;">
+    로그인 없이 0토큰으로 수집할 RSS/Atom 및 큐레이션 웹 피드 목록입니다.
+  </p>
+  <div class="chip-list">
+    {% for feed in curated_feeds %}
+    <span class="chip">
+      <a href="{{ feed.url }}" target="_blank" style="color:inherit;text-decoration:none;">{{ feed.label }}</a>
+      <form method="post" action="/settings/feeds/delete" style="display:inline;margin:0;">
+        <input type="hidden" name="url" value="{{ feed.url }}" />
+        <button type="submit" class="secondary" title="Remove {{ feed.label }}" style="padding:2px 8px;min-height:0;line-height:1.2;font-size:0.84rem;border-radius:999px;">×</button>
+      </form>
+    </span>
+    {% endfor %}
+  </div>
+  <form method="post" action="/settings/feeds/add" class="inline">
+    <input name="label" placeholder="Feed label (e.g. GeekNews)" style="min-width:0;flex:1;" required />
+    <input name="url" placeholder="https://example.com/feed.xml" style="min-width:0;flex:2;" required />
+    <button type="submit">Add Feed</button>
+  </form>
+</div>
+
+<div class="panel">
   <h3 style="margin-top:0;">Awesome Seeds</h3>
   <p style="color:var(--muted);font-size:0.84rem;margin-top:0;">
     awesome-* 모음집 자체는 부품 검색에서 제외하고, 내부 링크 중 고스타 검증 레포만 PENDING(P2) 큐로 고속 수확합니다.

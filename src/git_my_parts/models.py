@@ -345,6 +345,23 @@ SYSTEM_CONFIG_SPECS: tuple[ConfigFieldSpec, ...] = (
         ),
     ),
     ConfigFieldSpec(
+        key="curated.feeds",
+        group="수집 게이트",
+        label="큐레이션 RSS/웹 피드",
+        description="줄바꿈으로 구분된 Label|URL 형식의 큐레이션 피드 목록",
+        value_type="text",
+        default=(
+            "GH Trending Weekly|https://mshibanami.github.io/GitHubTrendingRSS/weekly/all.xml\n"
+            "GH Trending Monthly|https://mshibanami.github.io/GitHubTrendingRSS/monthly/all.xml\n"
+            "GeekNews|https://news.hada.io/rss/news\n"
+            "Simon Willison|https://simonwillison.net/atom/everything/\n"
+            "Latent Space|https://www.latent.space/feed\n"
+            "Changelog News|https://changelog.com/news/feed\n"
+            "GitHub Blog AI|https://github.blog/ai-and-ml/feed/\n"
+            "Trendshift|https://trendshift.io/"
+        ),
+    ),
+    ConfigFieldSpec(
         key="threshold.is_valuable.default",
         group="AI 가치 판별 · 검토",
         label="기본 가치 통과 확률",
@@ -632,6 +649,16 @@ DEFAULT_COMMUNITY_SUBREDDITS = (
     "ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,"
     "LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,"
     "embedded,programming,selfhosted"
+)
+DEFAULT_CURATED_FEEDS = (
+    "GH Trending Weekly|https://mshibanami.github.io/GitHubTrendingRSS/weekly/all.xml\n"
+    "GH Trending Monthly|https://mshibanami.github.io/GitHubTrendingRSS/monthly/all.xml\n"
+    "GeekNews|https://news.hada.io/rss/news\n"
+    "Simon Willison|https://simonwillison.net/atom/everything/\n"
+    "Latent Space|https://www.latent.space/feed\n"
+    "Changelog News|https://changelog.com/news/feed\n"
+    "GitHub Blog AI|https://github.blog/ai-and-ml/feed/\n"
+    "Trendshift|https://trendshift.io/"
 )
 
 DEFAULT_AWESOME_SEEDS: tuple[tuple[str, str, str, int], ...] = (

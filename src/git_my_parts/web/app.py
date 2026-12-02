@@ -15,6 +15,11 @@ from fastapi.templating import Jinja2Templates
 
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import AwesomeSeedHarvester
+from git_my_parts.collector.feeds import (
+    FeedSource,
+    parse_curated_feeds_config,
+    serialize_curated_feeds_config,
+)
 from git_my_parts.collector.trending import GitHubRateLimitError
 from git_my_parts.config import get_settings
 from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
@@ -25,6 +30,7 @@ from git_my_parts.mcp_server.server import (
 )
 from git_my_parts.models import (
     DEFAULT_COMMUNITY_SUBREDDITS,
+    DEFAULT_CURATED_FEEDS,
     FEEDBACK_TAGS,
     SYSTEM_CONFIG_SPEC_MAP,
     SYSTEM_CONFIG_SPECS,
@@ -716,7 +722,7 @@ def create_web_app(
         raw_configs = db.list_all_config()
         grouped: dict[str, list[dict[str, object]]] = {}
         for spec in SYSTEM_CONFIG_SPECS:
-            if spec.key == "community.subreddits":
+            if spec.key in {"community.subreddits", "curated.feeds"}:
                 continue
             cur = raw_configs.get(spec.key, spec.default)
             grouped.setdefault(spec.group, []).append(
@@ -733,6 +739,9 @@ def create_web_app(
         raw_subreddits = raw_configs.get("community.subreddits", DEFAULT_COMMUNITY_SUBREDDITS)
         subreddits = [s.strip() for s in raw_subreddits.split(",") if s.strip()]
         subreddits_modified = raw_subreddits != DEFAULT_COMMUNITY_SUBREDDITS
+        raw_feeds = raw_configs.get("curated.feeds", DEFAULT_CURATED_FEEDS)
+        curated_feeds = parse_curated_feeds_config(raw_feeds)
+        curated_feeds_modified = raw_feeds != DEFAULT_CURATED_FEEDS
         keywords = db.list_all_keywords()
         blocked_keywords = db.list_blocked_keywords()
         awesome_seeds = db.list_all_awesome_seeds()
@@ -740,6 +749,7 @@ def create_web_app(
         tab_counts = {
             "seeds": len(awesome_seeds),
             "subreddits": len(subreddits),
+            "feeds": len(curated_feeds),
             "keywords": len(keywords),
             "blocked": len(blocked_keywords),
             "missed_open": missed_counts["OPEN"],
@@ -755,6 +765,8 @@ def create_web_app(
                 "custom_configs": custom_configs,
                 "subreddits": subreddits,
                 "subreddits_modified": subreddits_modified,
+                "curated_feeds": curated_feeds,
+                "curated_feeds_modified": curated_feeds_modified,
                 "keywords": keywords,
                 "blocked_keywords": blocked_keywords,
                 "awesome_seeds": awesome_seeds,
@@ -795,6 +807,44 @@ def create_web_app(
             )
         db.set_config("community.subreddits", ",".join(remaining), source="manual")
         msg = quote(f"r/{subreddit} 서브레딧을 제거했습니다.")
+        return RedirectResponse(url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303)
+
+    @app.post("/settings/feeds/add")
+    async def add_curated_feed_route(
+        label: str = Form(...),
+        url: str = Form(...),
+    ) -> Response:
+        cleaned_label = label.strip().replace("|", "-")
+        cleaned_url = url.strip()
+        if (
+            not cleaned_label
+            or not cleaned_url.startswith(("http://", "https://"))
+            or "|" in cleaned_url
+        ):
+            msg = quote("유효한 피드 이름과 http(s):// URL을 입력하세요.")
+            return RedirectResponse(
+                url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303
+            )
+        raw = db.get_config("curated.feeds", DEFAULT_CURATED_FEEDS) or DEFAULT_CURATED_FEEDS
+        feeds = parse_curated_feeds_config(raw)
+        if cleaned_url.lower() not in {f.url.lower() for f in feeds}:
+            feeds.append(FeedSource(label=cleaned_label, url=cleaned_url))
+            db.set_config("curated.feeds", serialize_curated_feeds_config(feeds), source="manual")
+        msg = quote(f"{cleaned_label} 피드를 추가했습니다.")
+        return RedirectResponse(url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303)
+
+    @app.post("/settings/feeds/delete")
+    async def delete_curated_feed_route(url: str = Form(...)) -> Response:
+        target = url.strip().lower()
+        raw = db.get_config("curated.feeds", DEFAULT_CURATED_FEEDS) or DEFAULT_CURATED_FEEDS
+        remaining = [f for f in parse_curated_feeds_config(raw) if f.url.lower() != target]
+        if not remaining:
+            msg = quote("최소 1개 이상의 큐레이션 피드가 필요합니다.")
+            return RedirectResponse(
+                url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303
+            )
+        db.set_config("curated.feeds", serialize_curated_feeds_config(remaining), source="manual")
+        msg = quote("큐레이션 피드를 제거했습니다.")
         return RedirectResponse(url=f"/settings?tab=sources&harvest_notice={msg}", status_code=303)
 
     @app.post("/settings/missed/{log_id}/resolve")
