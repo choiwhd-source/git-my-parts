@@ -8,10 +8,13 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/opt/git-my-parts
 EnvironmentFile=/opt/git-my-parts/.env
-ExecStart=/home/ubuntu/.local/bin/uv run gmp serve --host 0.0.0.0 --port 8765
+ExecStart=/opt/git-my-parts/.venv/bin/gmp serve --host 0.0.0.0 --port 8765
 Restart=always
 RestartSec=5
+MemoryHigh=350M
 MemoryMax=550M
+MemoryAccounting=yes
+CPUAccounting=yes
 
 [Install]
 WantedBy=multi-user.target

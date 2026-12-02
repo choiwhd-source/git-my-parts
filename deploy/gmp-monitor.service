@@ -1,0 +1,10 @@
+[Unit]
+Description=git-my-parts Lightweight Resource Snapshot Logger
+
+[Service]
+Type=oneshot
+User=ubuntu
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=32M
+ExecStart=/bin/bash /opt/git-my-parts/deploy/monitor_resources.sh

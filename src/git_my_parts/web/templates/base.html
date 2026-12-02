@@ -91,6 +91,7 @@
     <nav>
       <a href="/" class="{{ 'active' if request.url.path == '/' else '' }}">Parts</a>
       <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') else '' }}">Audit</a>
+      <a href="/system" class="{{ 'active' if request.url.path.startswith('/system') else '' }}">System</a>
       <a href="/settings" class="{{ 'active' if request.url.path.startswith('/settings') else '' }}">Settings</a>
       <a href="/health" target="_blank" style="font-size:0.84rem;opacity:0.75;">Health</a>
     </nav>

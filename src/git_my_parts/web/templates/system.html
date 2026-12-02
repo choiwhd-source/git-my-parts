@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}System Resources - git-my-parts{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+  <div class="sub-tabs" style="margin-bottom:0;">
+    <a href="/system?days=1" class="sub-tab {{ 'active' if days == 1 else '' }}">24 Hours (1d)</a>
+    <a href="/system?days=7" class="sub-tab {{ 'active' if days == 7 else '' }}">7 Days</a>
+    <a href="/system?days=30" class="sub-tab {{ 'active' if days == 30 else '' }}">30 Days</a>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <a href="/api/metrics/csv?days={{ days }}" class="sub-tab" style="border-color:var(--accent);color:var(--accent);">Download CSV ({{ days }}d)</a>
+    <a href="/api/metrics?days={{ days }}" target="_blank" class="sub-tab">JSON API</a>
+  </div>
+</div>
+
+{% if report.sample_count == 0 %}
+<div class="panel">
+  <h3 style="margin-top:0;">아직 수집된 리소스 로그가 없습니다</h3>
+  <p style="color:var(--muted);margin-bottom:0;">
+    Oracle VPS에서 <code>gmp-monitor.timer</code>를 활성화하면 10분 간격으로 <code>data/metrics/resource_YYYYMM.csv</code>가 생성되어 이 화면과 <code>/api/metrics</code>에서 바로 조회·다운로드할 수 있습니다.
+  </p>
+</div>
+{% else %}
+{% set latest = report.latest %}
+{% set s = report.summary %}
+{% set ci = report.crawl_impact %}
+
+<div class="cards">
+  <div class="card">
+    <div class="label">RAM Used / Avail</div>
+    <div class="num">{{ latest.mem_used_mb }}M</div>
+    <div style="font-size:0.75rem;color:var(--muted);">Avail {{ latest.mem_avail_mb }}M (Min {{ s.min_mem_avail_mb }}M)</div>
+  </div>
+  <div class="card">
+    <div class="label">Swap Used / Peak</div>
+    <div class="num">{{ latest.swap_used_mb }}M</div>
+    <div style="font-size:0.75rem;color:var(--muted);">Peak {{ s.peak_swap_used_mb }}M</div>
+  </div>
+  <div class="card">
+    <div class="label">gmp-server (Avg/Peak)</div>
+    <div class="num">{{ latest.gmp_server_mb }}M</div>
+    <div style="font-size:0.75rem;color:var(--muted);">{{ s.avg_gmp_server_mb }}M / {{ s.peak_gmp_server_mb }}M</div>
+  </div>
+  <div class="card">
+    <div class="label">docker (Avg/Peak)</div>
+    <div class="num">{{ latest.docker_mb }}M</div>
+    <div style="font-size:0.75rem;color:var(--muted);">{{ s.avg_docker_mb }}M / {{ s.peak_docker_mb }}M</div>
+  </div>
+  <div class="card">
+    <div class="label">Load 1m (Now/Peak)</div>
+    <div class="num">{{ latest.load_1m }}</div>
+    <div style="font-size:0.75rem;color:var(--muted);">Peak {{ s.peak_load_1m }}</div>
+  </div>
+  <div class="card">
+    <div class="label">Root Disk · Samples</div>
+    <div class="num">{{ latest.disk_used_pct }}%</div>
+    <div style="font-size:0.75rem;color:var(--muted);">{{ report.sample_count }} snapshots ({{ days }}d)</div>
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">Crawl Impact vs Idle ({{ days }}d)</h3>
+  <p style="color:var(--muted);font-size:0.86rem;margin:0;">
+    <strong>평상시 ({{ ci.idle_samples }}건):</strong> 평균 RAM <code>{{ ci.idle_avg_mem_mb }} MB</code> · 평균 Load <code>{{ ci.idle_avg_load_1m }}</code>
+    &nbsp;|&nbsp;
+    <strong>크롤링 실행 중 ({{ ci.crawl_samples }}건):</strong> 평균 RAM <code>{{ ci.crawl_avg_mem_mb }} MB</code> · 평균 Load <code>{{ ci.crawl_avg_load_1m }}</code>
+  </p>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">Daily Peaks</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Date (UTC)</th>
+          <th>Samples</th>
+          <th>Avg RAM</th>
+          <th>Peak RAM</th>
+          <th>Peak Swap</th>
+          <th>gmp-server Peak</th>
+          <th>docker Peak</th>
+          <th>Peak Load</th>
+          <th>Crawl Hits</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in report.daily %}
+        <tr>
+          <td><strong>{{ row.date }}</strong></td>
+          <td>{{ row.samples }}</td>
+          <td>{{ row.avg_mem_used_mb }} MB</td>
+          <td>{{ row.peak_mem_used_mb }} MB</td>
+          <td>{{ row.peak_swap_used_mb }} MB</td>
+          <td>{{ row.peak_gmp_server_mb }} MB</td>
+          <td>{{ row.peak_docker_mb }} MB</td>
+          <td>{{ row.peak_load_1m }}</td>
+          <td>{{ row.crawl_hits }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0;">Recent Snapshots (Latest 30)</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Timestamp (UTC)</th>
+          <th>Load (1m/5m)</th>
+          <th>RAM Used / Avail</th>
+          <th>Swap</th>
+          <th>gmp-server</th>
+          <th>docker</th>
+          <th>Crawl</th>
+          <th>Disk</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in report.recent %}
+        <tr>
+          <td><code>{{ r.timestamp_utc }}</code></td>
+          <td>{{ r.load_1m }} / {{ r.load_5m }}</td>
+          <td>{{ r.mem_used_mb }}M / {{ r.mem_avail_mb }}M</td>
+          <td>{{ r.swap_used_mb }}M</td>
+          <td>{{ r.gmp_server_mb }}M</td>
+          <td>{{ r.docker_mb }}M</td>
+          <td>{% if r.gmp_crawl_active %}<span class="badge PENDING">ACTIVE</span>{% else %}-{% endif %}</td>
+          <td>{{ r.disk_used_pct }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

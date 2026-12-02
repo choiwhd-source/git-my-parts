@@ -50,6 +50,12 @@ from git_my_parts.models import (
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
 from git_my_parts.scorer.self_healing import SelfHealingWorker, rescore_analyzed_facts
 from git_my_parts.storage.db import CatalogDB
+from git_my_parts.web.metrics import (
+    clamp_metrics_days,
+    export_resource_csv,
+    load_resource_samples,
+    summarize_resource_samples,
+)
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
@@ -707,6 +713,38 @@ def create_web_app(
             advisor = GeminiAuditAdvisor(genai.Client(api_key=settings.gemini_api_key))
         report = await SelfAuditEngine(db=db, advisor=advisor).run(use_ai=advisor is not None)
         return templates.TemplateResponse(request, "audit.html", {"report": report})
+
+    @app.get("/system", response_class=HTMLResponse)
+    async def system_page(request: Request, days: int = 7) -> Response:
+        clamped = clamp_metrics_days(days)
+        metrics_dir = db.db_path.parent / "metrics"
+        samples = load_resource_samples(metrics_dir, days=clamped)
+        report = summarize_resource_samples(samples, days=clamped)
+        return templates.TemplateResponse(
+            request,
+            "system.html",
+            {"report": report, "days": clamped},
+        )
+
+    @app.get("/api/metrics")
+    async def api_metrics(days: int = 30) -> Response:
+        clamped = clamp_metrics_days(days)
+        metrics_dir = db.db_path.parent / "metrics"
+        samples = load_resource_samples(metrics_dir, days=clamped)
+        return JSONResponse(summarize_resource_samples(samples, days=clamped))
+
+    @app.get("/api/metrics/csv")
+    async def api_metrics_csv(days: int = 30) -> Response:
+        clamped = clamp_metrics_days(days)
+        metrics_dir = db.db_path.parent / "metrics"
+        samples = load_resource_samples(metrics_dir, days=clamped)
+        return Response(
+            content=export_resource_csv(samples),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="gmp_resources_{clamped}d.csv"'
+            },
+        )
 
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(
