@@ -15,7 +15,7 @@ from eval.runner import (
 )
 from git_my_parts.collector.community import CommunityCollector
 from git_my_parts.collector.diagnostics import parse_github_repo_id
-from git_my_parts.collector.evergreen import EvergreenCollector
+from git_my_parts.collector.evergreen import AwesomeSeedHarvester, EvergreenCollector
 from git_my_parts.collector.migration import migrate_vault_seed
 from git_my_parts.collector.trending import TrendCollector
 from git_my_parts.config import get_settings
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     crawl_parser.add_argument(
         "--track",
-        choices=["trend", "evergreen", "community", "all"],
+        choices=["trend", "evergreen", "community", "seeds", "all"],
         default="all",
         help="Collection track to execute",
     )
@@ -193,7 +193,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = get_settings()
         db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
         db.initialize()
-        result: dict[str, list[str]] = {}
+        result: dict[str, object] = {}
         if args.track in {"trend", "all"}:
             t_col = TrendCollector(db=db, github_token=settings.github_token)
             result["trend"] = asyncio.run(t_col.collect(limit=args.limit))
@@ -204,6 +204,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             c_col = CommunityCollector(db=db, github_token=settings.github_token)
             c_limit = min(args.limit, 10) if args.track == "all" else args.limit
             result["community"] = asyncio.run(c_col.collect(limit=c_limit))
+        if args.track in {"seeds", "all"}:
+            harvester = AwesomeSeedHarvester(db=db, github_token=settings.github_token)
+            s_limit = min(args.limit, 10) if args.track == "all" else args.limit
+            result["seeds"] = asyncio.run(
+                harvester.harvest_active_seeds(per_seed_limit=3, total_limit=s_limit)
+            )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 

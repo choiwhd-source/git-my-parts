@@ -165,6 +165,18 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 - `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp heal --pending-limit 40; rc=$?; gmp backup --keep-days 7 || true; exit $rc` 구조로 크롤링 일시 실패 시에도 일일 힐링과 무중단 SQLite WAL 스냅샷 백업(`data/backups/`, 7일 롤링)이 독립 실행되며, `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
 - `gmp-mcp.service` (`MemoryMax=300M`) & `gmp-web.service` (`MemoryMax=250M`): SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
 
+### 4.4 크롬 확장 원클릭 수집 연동 (Chrome Extension, Manifest V3)
+GitHub 저장소 페이지에서 매번 URL을 복사·붙여넣기하지 않고, 브라우저 툴바 아이콘 클릭(또는 단축키) 한 번으로 수동 수집 및 즉시 분석을 트리거하는 경량 연동 구조다.
+- **서버 측 JSON 엔드포인트 (`POST /api/manual`):**
+  - 기존 웹 폼 엔드포인트(`POST /manual`)가 `303 RedirectResponse`를 반환하는 것과 달리, 확장 프로그램이 결과를 직접 파싱해 UI에 표시할 수 있도록 JSON 응답을 반환한다.
+  - 기존 `auth_middleware`의 `Authorization: Bearer <GMP_MCP_BEARER_TOKEN>` 검증을 그대로 재사용한다.
+  - 요청 바디(`{"url": "https://github.com/owner/repo", "analyze_now": true}`)를 받아 `service.add_manual_repo(url=..., analyze_now=...)`를 호출하며, 이미 `ANALYZED` 상태인 저장소는 LLM을 재호출하지 않고 `already_existed: true`, `previous_status: "ANALYZED"`를 반환(멱등성/No-Op)한다.
+  - 잘못된 URL(`400`/`422`), 인증 실패(`401`), 외부 API 한도 초과·타임아웃(`429`/`504`) 시 구조화된 JSON 오류 메시지를 반환한다.
+- **크롬 확장 측 최소 구성 (`extension/`, Manifest V3):**
+  - `manifest.json`: `activeTab`, `storage` 권한 및 `host_permissions`에 대상 서버 주소(`http://localhost:8000/*` 또는 VPS URL)를 선언해 CORS 제약 없이 `fetch()` 호출을 수행한다.
+  - `popup.html` / `popup.js`: 현재 탭 URL이 `https://github.com/<owner>/<repo>`(하위 경로 포함)인지 판별하고, `즉시 분석` 옵션과 함께 `POST /api/manual`을 호출해 결과(`신규 수집`, `이미 분석됨`, `재분석`, `오류`)를 팝업 및 아이콘 배지로 즉시 표시한다.
+  - `options.html` / `options.js`: 서버 URL과 Bearer 토큰을 `chrome.storage.local`에 저장·관리한다.
+
 ---
 
 ## 5. 권장 프로젝트 디렉터리 구조 (`git-my-parts`)

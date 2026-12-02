@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
   - `threshold.is_valuable.Planning_Spec_Workflow` = `'0.60'` (Self-Audit 보정 대상)
   - `gate.min_stars.default` = `'2000'`
   - `gate.min_stars.niche` = `'1000'`
-  - `gate.min_stars.community` = `'300'`
+  - `gate.min_stars.community` = `'1000'`
   - `community.subreddits` = `'ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,embedded,programming,selfhosted'`
   - `dedup.cosine_threshold` = `'0.90'`
   - `search.bm25_k` = `'2.0'`

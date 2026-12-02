@@ -328,9 +328,9 @@ SYSTEM_CONFIG_SPECS: tuple[ConfigFieldSpec, ...] = (
         label="커뮤니티 발굴 최소 스타",
         description="HN·Reddit·Lobsters 발굴 시 최소 스타 기준",
         value_type="int",
-        default="300",
+        default="1000",
         min_val=50,
-        max_val=5000,
+        max_val=50000,
     ),
     ConfigFieldSpec(
         key="community.subreddits",
@@ -627,7 +627,7 @@ DEFAULT_SEED_KEYWORDS: tuple[str, ...] = (
     "inference-engine",
 )
 
-COMMUNITY_MIN_STARS = 300
+COMMUNITY_MIN_STARS = 1000
 DEFAULT_COMMUNITY_SUBREDDITS = (
     "ClaudeAI,ClaudeCode,mcp,AI_Agents,cursor,GeminiAI,"
     "LocalLLaMA,ollama,gamedev,Unity3D,PixelArt,reactjs,"

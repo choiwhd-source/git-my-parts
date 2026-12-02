@@ -25,7 +25,7 @@ from git_my_parts.storage.db import CatalogDB
 
 logger = logging.getLogger("uvicorn.error")
 
-HN_ALGOLIA_SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
+HN_ALGOLIA_SEARCH_URL = "https://hn.algolia.com/api/v1/search"
 ARCTIC_SHIFT_SEARCH_URL = "https://arctic-shift.photon-reddit.com/api/posts/search"
 LOBSTERS_HOTTEST_URL = "https://lobste.rs/hottest.json"
 
@@ -92,8 +92,12 @@ DEFAULT_COMMUNITY_INTEREST_KEYWORDS: tuple[str, ...] = (
 )
 
 COMMUNITY_RECENCY_DAYS = 90
-HN_DEFAULT_MIN_POINTS = 30
-HN_SHOW_MIN_POINTS = 20
+COMMUNITY_LOOKBACK_DAYS = 30
+HN_MIN_POINTS = 100
+REDDIT_MIN_SCORE = 50
+LOBSTERS_MIN_SCORE = 15
+REDDIT_SEARCH_LIMIT = 100
+GITHUB_META_PROBE_MAX = 50
 
 
 class CommunityCandidate(BaseModel):
@@ -104,6 +108,7 @@ class CommunityCandidate(BaseModel):
     repo_id: str
     community_source: str
     score: int = 0
+    mentions: int = 1
 
 
 def extract_github_repos_from_text(text: str) -> list[str]:
@@ -131,9 +136,16 @@ def matches_community_interests(
     text: str,
     keywords: Sequence[str] = DEFAULT_COMMUNITY_INTEREST_KEYWORDS,
 ) -> bool:
-    """Return True if text matches at least one personalized developer interest keyword."""
-    lowered = text.lower()
-    return any(kw.lower() in lowered for kw in keywords)
+    """Return True if text matches at least one keyword on word boundaries."""
+    if not text:
+        return False
+    for kw in keywords:
+        cleaned = kw.strip()
+        if not cleaned:
+            continue
+        if re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", text, re.IGNORECASE):
+            return True
+    return False
 
 
 def _select_round_robin_candidates(
@@ -166,6 +178,66 @@ def _select_round_robin_candidates(
     return selected
 
 
+def _merge_and_select_candidates(
+    hn_cands: Sequence[CommunityCandidate],
+    lob_cands: Sequence[CommunityCandidate],
+    reddit_buckets: Sequence[Sequence[CommunityCandidate]],
+    *,
+    limit: int,
+) -> list[CommunityCandidate]:
+    """Promote cross-mentioned repos first, then balance HN, Reddit pool, and Lobsters."""
+    if limit <= 0:
+        return []
+
+    mention_counts: dict[str, int] = {}
+    best_by_repo: dict[str, CommunityCandidate] = {}
+    all_groups: list[Sequence[CommunityCandidate]] = [hn_cands, lob_cands, *reddit_buckets]
+    for group in all_groups:
+        seen_in_group: set[str] = set()
+        for cand in group:
+            key = cand.repo_id.lower()
+            mention_counts[key] = mention_counts.get(key, 0) + 1
+            prev = best_by_repo.get(key)
+            if prev is None or cand.score > prev.score:
+                best_by_repo[key] = cand
+            seen_in_group.add(key)
+
+    multi_mentioned = sorted(
+        (
+            cand.model_copy(update={"mentions": mention_counts[key]})
+            for key, cand in best_by_repo.items()
+            if mention_counts[key] >= 2
+        ),
+        key=lambda c: (c.mentions, c.score),
+        reverse=True,
+    )
+    multi_keys = {c.repo_id.lower() for c in multi_mentioned}
+
+    def _filter_single(items: Sequence[CommunityCandidate]) -> list[CommunityCandidate]:
+        return sorted(
+            [c for c in items if c.repo_id.lower() not in multi_keys],
+            key=lambda c: c.score,
+            reverse=True,
+        )
+
+    hn_pool = _filter_single(hn_cands)
+    lob_pool = _filter_single(lob_cands)
+    filtered_reddit_buckets = [
+        b for b in (_filter_single(sub_b) for sub_b in reddit_buckets) if b
+    ]
+    reddit_pool = _select_round_robin_candidates(
+        filtered_reddit_buckets,
+        limit=sum(len(b) for b in filtered_reddit_buckets),
+    )
+
+    source_pools = [p for p in (hn_pool, reddit_pool, lob_pool) if p]
+    single_selected = _select_round_robin_candidates(
+        source_pools,
+        limit=max(0, limit - len(multi_mentioned)),
+    )
+    return [*multi_mentioned[:limit], *single_selected][:limit]
+
+
 class CommunityCollector:
     """Keyless Track 1b collector across HN Algolia, Reddit Arctic Shift, and Lobste.rs."""
 
@@ -186,13 +258,13 @@ class CommunityCollector:
         self,
         client: httpx.AsyncClient,
         *,
-        days: int = 7,
+        days: int = COMMUNITY_LOOKBACK_DAYS,
     ) -> list[CommunityCandidate]:
         cutoff_ts = int((datetime.now(tz=UTC) - timedelta(days=days)).timestamp())
         params = {
             "tags": "story",
             "query": "github.com",
-            "numericFilters": f"points>={HN_SHOW_MIN_POINTS},created_at_i>={cutoff_ts}",
+            "numericFilters": f"points>={HN_MIN_POINTS},created_at_i>={cutoff_ts}",
             "hitsPerPage": "50",
         }
         try:
@@ -211,10 +283,9 @@ class CommunityCollector:
                 continue
             title = str(hit.get("title") or "")
             points = int(hit.get("points") or 0)
-            is_show_hn = title.lower().startswith("show hn")
-            if not is_show_hn and points < HN_DEFAULT_MIN_POINTS:
+            if points < HN_MIN_POINTS:
                 continue
-            if not is_show_hn and not matches_community_interests(title):
+            if not matches_community_interests(title):
                 continue
             raw_text = f"{hit.get('url') or ''} {hit.get('story_text') or ''}"
             for repo_id in extract_github_repos_from_text(raw_text):
@@ -225,6 +296,7 @@ class CommunityCollector:
                         score=points,
                     )
                 )
+        candidates.sort(key=lambda c: c.score, reverse=True)
         return candidates
 
     async def _fetch_reddit_arctic_candidates(
@@ -232,7 +304,7 @@ class CommunityCollector:
         client: httpx.AsyncClient,
         subreddits: Sequence[str],
         *,
-        days: int = 7,
+        days: int = COMMUNITY_LOOKBACK_DAYS,
     ) -> list[list[CommunityCandidate]]:
         after_str = (datetime.now(tz=UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
         buckets: list[list[CommunityCandidate]] = []
@@ -242,8 +314,9 @@ class CommunityCollector:
                 continue
             params = {
                 "subreddit": sub,
+                "query": "github.com",
                 "after": after_str,
-                "limit": "25",
+                "limit": str(REDDIT_SEARCH_LIMIT),
                 "sort": "desc",
             }
             try:
@@ -263,8 +336,10 @@ class CommunityCollector:
                 if not isinstance(post, dict):
                     continue
                 score = int(post.get("score") or 0)
+                if score < REDDIT_MIN_SCORE:
+                    continue
                 raw_text = f"{post.get('url') or ''} {post.get('selftext') or ''}"
-                label = f"r/{sub} {score}↑" if score > 0 else f"r/{sub}"
+                label = f"r/{sub} {score}↑"
                 for repo_id in extract_github_repos_from_text(raw_text):
                     sub_cands.append(
                         CommunityCandidate(
@@ -274,6 +349,7 @@ class CommunityCollector:
                         )
                     )
             if sub_cands:
+                sub_cands.sort(key=lambda c: c.score, reverse=True)
                 buckets.append(sub_cands)
         return buckets
 
@@ -297,11 +373,13 @@ class CommunityCollector:
         for story in stories:
             if not isinstance(story, dict):
                 continue
+            score = int(story.get("score") or 0)
+            if score < LOBSTERS_MIN_SCORE:
+                continue
             title = str(story.get("title") or "")
             tags = " ".join(str(t) for t in story.get("tags", []))
             if not matches_community_interests(f"{title} {tags}"):
                 continue
-            score = int(story.get("score") or 0)
             url = str(story.get("url") or "")
             for repo_id in extract_github_repos_from_text(url):
                 candidates.append(
@@ -311,6 +389,7 @@ class CommunityCollector:
                         score=score,
                     )
                 )
+        candidates.sort(key=lambda c: c.score, reverse=True)
         return candidates
 
     async def collect(self, *, limit: int = 10) -> list[str]:
@@ -338,19 +417,17 @@ class CommunityCollector:
             lob_cands = await self._fetch_lobsters_candidates(comm_client)
             reddit_buckets = await self._fetch_reddit_arctic_candidates(comm_client, subreddits)
 
-        raw_buckets: list[list[CommunityCandidate]] = []
-        if hn_cands:
-            raw_buckets.append(hn_cands)
-        if lob_cands:
-            raw_buckets.append(lob_cands)
-        raw_buckets.extend(reddit_buckets)
-
-        fresh_buckets = [
+        fresh_hn = [c for c in hn_cands if self.db.get_part(c.repo_id) is None]
+        fresh_lob = [c for c in lob_cands if self.db.get_part(c.repo_id) is None]
+        fresh_reddit = [
             [c for c in bucket if self.db.get_part(c.repo_id) is None]
-            for bucket in raw_buckets
+            for bucket in reddit_buckets
         ]
-        ordered_candidates = _select_round_robin_candidates(
-            fresh_buckets, limit=min(limit * 3, 30)
+        ordered_candidates = _merge_and_select_candidates(
+            fresh_hn,
+            fresh_lob,
+            fresh_reddit,
+            limit=min(limit * 5, GITHUB_META_PROBE_MAX),
         )
         if not ordered_candidates:
             return []
