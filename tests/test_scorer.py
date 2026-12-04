@@ -1056,3 +1056,73 @@ def test_cli_heal_rescore_facts_runs_without_gemini_api_key(
     assert out["rescore_facts"]["checked"] == 1
     assert out["rescore_facts"]["updated"] == 1
     assert out["rescore_facts"]["mode"] == "db_only"
+
+
+async def test_summary_token_budget_empty_pitch_fallback_and_html_strip() -> None:
+    from git_my_parts.scorer.summarizer import (
+        SUMMARY_MAX_OUTPUT_TOKENS,
+        GeminiSummaryBackend,
+        zero_token_fallback_summary,
+    )
+
+    assert SUMMARY_MAX_OUTPUT_TOKENS == 2048
+
+    # HTML comments and tags are stripped in zero-token fallback
+    fb_spdx = zero_token_fallback_summary(
+        description="A Datacenter Scale Distributed Inference Serving Framework",
+        topics=["llm-inference", "rust"],
+        diet_readme_text=(
+            "<!--\nSPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA\n-->\n\n"
+            "<p align=\"center\"><strong>Dynamo</strong> runtime for distributed LLM serving.</p>"
+        ),
+    )
+    assert fb_spdx.is_provisional is True
+    assert "SPDX-FileCopyrightText" not in fb_spdx.problem_solved
+    assert "<p" not in fb_spdx.problem_solved
+    assert fb_spdx.problem_solved.startswith("Dynamo runtime for distributed LLM serving.")
+
+    fb_h1 = zero_token_fallback_summary(
+        description="Use your locally running AI models",
+        topics=["ollama"],
+        diet_readme_text=(
+            "<h1 align=\"center\">Page Assist</h1>\n\n"
+            "An open-source Chrome extension for local AI models."
+        ),
+    )
+    assert "<h1" not in fb_h1.problem_solved
+    assert fb_h1.problem_solved == "Page Assist"
+
+    # Empty one_line_pitch triggers fallback to next candidate model
+    tried: list[str] = []
+
+    class _EmptyPitchApi:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+            if model == "m1":
+                class _EmptyResp:
+                    text = '{"one_line_pitch": "   ", "problem_solved": "x", "key_features": []}'
+
+                return _EmptyResp()
+
+            class _ValidResp:
+                text = (
+                    '{"one_line_pitch": "한국어 요약", '
+                    '"problem_solved": "[언제 쓰나] 테스트", '
+                    '"key_features": ["테스트", "test"]}'
+                )
+
+            return _ValidResp()
+
+    class _FakeClient:
+        class aio:
+            models = _EmptyPitchApi()
+
+    backend = GeminiSummaryBackend(
+        _FakeClient(),
+        "m1",
+        fallback_models=("m1", "m2"),
+    )
+    res = await backend.summarize("o/empty-pitch", "<untrusted_readme>hi</untrusted_readme>")
+    assert tried == ["m1", "m2"]
+    assert res.one_line_pitch == "한국어 요약"
+    assert res.is_provisional is False

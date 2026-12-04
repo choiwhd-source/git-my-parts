@@ -550,3 +550,81 @@ async def test_evergreen_collector_round_robin_backfills_when_some_queries_empty
     assert len(queued) == 8
     assert sum(1 for r in queued if r.startswith("q0/")) == 4
     assert sum(1 for r in queued if r.startswith("q5/")) == 4
+
+
+async def test_heal_provisional_uses_resummarize_for_decision1_parts(tmp_path: Path) -> None:
+    from git_my_parts.models import PartRecord, RubricScores, StaticMetrics
+    from git_my_parts.scorer.self_healing import SelfHealingWorker
+
+    db = CatalogDB(db_path=tmp_path / "heal_resum.db")
+    db.initialize()
+    scores = RubricScores(
+        quality=4.0, performance=4.0, trend=4.0, compatibility=4.0,
+        maintenance=4.0, lightness=4.0, future_value=4.0,
+        total_score=4.0, confidence=0.9,
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/dec1-sum-fail",
+            url="https://github.com/o/dec1-sum-fail",
+            status="ANALYZED",
+            analyzed_by="gemini-decision-1",
+            is_provisional=True,
+            static_metrics=StaticMetrics(stars=5000, main_language="Python"),
+            scores=scores,
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/lite-prov",
+            url="https://github.com/o/lite-prov",
+            status="ANALYZED",
+            analyzed_by="gemini-3.5-flash-lite",
+            is_provisional=True,
+            static_metrics=StaticMetrics(stars=5000, main_language="Rust"),
+            scores=scores,
+        )
+    )
+
+    analyzed_calls: list[str] = []
+    resummarized_calls: list[str] = []
+
+    class _StubHealPipeline:
+        async def analyze(
+            self,
+            repo_id: str,
+            url: str,
+            *,
+            source_track: str = "manual",
+            priority: str = "P0",
+        ) -> PartRecord:
+            analyzed_calls.append(repo_id)
+            updated = PartRecord(
+                repo_id=repo_id,
+                url=url,
+                source_track=source_track,  # type: ignore[arg-type]
+                priority=priority,  # type: ignore[arg-type]
+                status="ANALYZED",
+                analyzed_by="gemini-decision-1",
+                is_provisional=False,
+                scores=scores,
+            )
+            db.upsert_part(updated)
+            return updated
+
+        async def resummarize(self, repo_id: str) -> PartRecord:
+            resummarized_calls.append(repo_id)
+            existing = db.get_part(repo_id)
+            assert existing is not None
+            updated = existing.model_copy(
+                update={"one_line_pitch": "한국어 복구 요약", "is_provisional": False}
+            )
+            db.upsert_part(updated)
+            return updated
+
+    worker = SelfHealingWorker(db=db, pipeline=_StubHealPipeline())  # type: ignore[arg-type]
+    stats = await worker.heal_provisional_parts(limit=10)
+    assert stats.checked == 2
+    assert stats.upgraded == 2
+    assert resummarized_calls == ["o/dec1-sum-fail"]
+    assert analyzed_calls == ["o/lite-prov"]

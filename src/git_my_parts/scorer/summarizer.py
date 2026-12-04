@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -24,7 +25,7 @@ MIN_TOTAL_SCORE_FOR_SUMMARY = 3.2
 SUMMARY_PER_MODEL_TIMEOUT_SECONDS = 20.0
 SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0
 MIN_REMAINING_TIMEOUT_SECONDS = 1.0
-SUMMARY_MAX_OUTPUT_TOKENS = 1024
+SUMMARY_MAX_OUTPUT_TOKENS = 2048
 SUMMARY_MODEL_FALLBACK_CHAIN: tuple[str, ...] = (
     *FLASH_LITE_MODEL_FALLBACK_CHAIN,
     *FLASH_MODEL_FALLBACK_CHAIN,
@@ -104,11 +105,16 @@ def zero_token_fallback_summary(
     diet_readme_text: str,
 ) -> PartSummary:
     """Build a provisional summary without AI calls when Flash-Lite quota is exhausted."""
+    cleaned_readme = re.sub(r"<!--.*?-->", "", diet_readme_text, flags=re.DOTALL)
     first_para = ""
-    for block in diet_readme_text.split("\n\n"):
-        stripped = block.strip()
-        if stripped and not stripped.startswith("#"):
-            first_para = stripped[:300]
+    for block in cleaned_readme.split("\n\n"):
+        stripped_block = block.strip()
+        if not stripped_block or stripped_block.startswith("#"):
+            continue
+        no_tags = re.sub(r"<[^>]+>", " ", stripped_block)
+        normalized = re.sub(r"\s+", " ", no_tags).strip()
+        if normalized and not normalized.startswith("#"):
+            first_para = normalized[:300]
             break
     pitch = description.strip() or first_para[:120] or "GitHub open-source part"
     problem = first_para or description.strip() or "Reusable open-source repository."
@@ -199,6 +205,9 @@ class GeminiSummaryBackend:
                 )
                 self.model_name = candidate
                 data = parse_json_object(getattr(response, "text", None))
+                pitch = str(data.get("one_line_pitch", "")).strip()
+                if not pitch:
+                    raise ValueError("Empty one_line_pitch")
                 raw_features = data.get("key_features", [])
                 dedup_features: list[str] = []
                 if isinstance(raw_features, list):
@@ -209,7 +218,7 @@ class GeminiSummaryBackend:
                             seen_kw.add(kw.lower())
                             dedup_features.append(kw)
                 return PartSummary(
-                    one_line_pitch=str(data.get("one_line_pitch", "")).strip(),
+                    one_line_pitch=pitch,
                     problem_solved=normalize_problem_solved(data.get("problem_solved", "")),
                     key_features=dedup_features[:8],
                     is_provisional=False,

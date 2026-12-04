@@ -380,6 +380,7 @@ class RepoPipeline:
             one_line_pitch = ""
             problem_solved = ""
             key_features: list[str] = []
+            summary_is_provisional = False
             embedding_blob: bytes | None = None
 
             if outcome.status == "ANALYZED" and should_summarize(
@@ -407,6 +408,7 @@ class RepoPipeline:
                 one_line_pitch = summary.one_line_pitch
                 problem_solved = summary.problem_solved
                 key_features = summary.key_features
+                summary_is_provisional = summary.is_provisional
 
                 stage = "embed"
                 t0 = time.perf_counter()
@@ -454,7 +456,7 @@ class RepoPipeline:
                 drop_stage=outcome.drop_stage,
                 drop_reason=outcome.drop_reason,
                 analyzed_by=outcome.analyzed_by,
-                is_provisional=outcome.is_provisional,
+                is_provisional=outcome.is_provisional or summary_is_provisional,
                 needs_review=outcome.needs_review or skill_audit_report.has_high_risk_security,
                 skill_audit=skill_audit_dict,
                 community_source=community_source,
@@ -510,11 +512,7 @@ class RepoPipeline:
                 *existing.core_spec_paths,
             ],
         )
-        embed_text = (
-            f"{summary.one_line_pitch}\n{summary.problem_solved}\n{' '.join(summary.key_features)}"
-        )
-        vec = await self.embedder.embed(embed_text)
-        embedding_blob = vector_to_blob(vec) if vec is not None else existing.embedding_blob
+        preserve_existing_summary = summary.is_provisional and bool(existing.one_line_pitch.strip())
 
         skill_audit_report = evaluate_skill_static(
             [e.path for e in bundle["entries"]],
@@ -527,6 +525,28 @@ class RepoPipeline:
             else None
         )
 
+        if preserve_existing_summary:
+            updated = existing.model_copy(
+                update={
+                    "skill_audit": skill_audit_dict,
+                }
+            )
+            self.db.upsert_part(updated)
+            return self.db.get_part(repo_id) or updated
+
+        embed_text = (
+            f"{summary.one_line_pitch}\n{summary.problem_solved}\n{' '.join(summary.key_features)}"
+        )
+        vec = await self.embedder.embed(embed_text)
+        embedding_blob = vector_to_blob(vec) if vec is not None else existing.embedding_blob
+
+        if summary.is_provisional:
+            next_is_provisional = True
+        elif existing.analyzed_by == "gemini-decision-1":
+            next_is_provisional = False
+        else:
+            next_is_provisional = existing.is_provisional
+
         updated = existing.model_copy(
             update={
                 "one_line_pitch": summary.one_line_pitch,
@@ -534,9 +554,16 @@ class RepoPipeline:
                 "key_features": summary.key_features,
                 "embedding_blob": embedding_blob,
                 "skill_audit": skill_audit_dict,
+                "is_provisional": next_is_provisional,
             }
         )
         self.db.upsert_part(updated)
+        if (
+            updated.status == "ANALYZED"
+            and updated.embedding_blob is not None
+            and not summary.is_provisional
+        ):
+            assign_dedup_group(self.db, repo_id)
         return self.db.get_part(repo_id) or updated
 
     async def reembed_all_analyzed(self, *, limit: int = 200) -> int:

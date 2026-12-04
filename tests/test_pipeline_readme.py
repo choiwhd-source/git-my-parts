@@ -186,3 +186,164 @@ async def test_resummarize_refreshes_stale_skill_audit(
     assert updated.skill_audit["has_high_risk_security"] is False
     assert updated.skill_audit["security_warnings"] == []
     assert updated.skill_audit["quality_score"] == 100
+
+
+@pytest.mark.asyncio
+async def test_analyze_propagates_summary_provisional_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from git_my_parts.collector.preprocessor import TreeEntry
+    from git_my_parts.models import RubricScores
+    from git_my_parts.scorer.fallback_chain import FallbackOutcome
+    from git_my_parts.scorer.summarizer import PartSummary
+
+    db = CatalogDB(tmp_path / "pipe_sum_prov.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    async def fake_bundle(repo_id: str) -> dict:
+        return {
+            "meta": {
+                "stargazers_count": 5000,
+                "forks_count": 200,
+                "language": "Python",
+                "topics": ["mcp"],
+                "pushed_at": "2026-12-01T00:00:00Z",
+                "created_at": "2025-01-01T00:00:00Z",
+            },
+            "branch": "main",
+            "commit_sha": "sha1",
+            "entries": [TreeEntry(path="README.md", size=100), TreeEntry(path="main.py", size=100)],
+            "readme_text": "Demo repo README body.",
+            "manifest_name": None,
+            "manifest_content": None,
+            "skill_md_text": "",
+        }
+
+    async def fake_route(*_: object, **__: object) -> FallbackOutcome:
+        return FallbackOutcome(
+            status="ANALYZED",
+            is_valuable_prob=0.95,
+            is_standalone_component=True,
+            component_type="Code_Tool",
+            taxonomy_l1="ai_coding_dev",
+            taxonomy_l2="ai_coding_dev.codebase_analysis",
+            scores=RubricScores(
+                quality=4.0, performance=4.0, trend=4.0, compatibility=4.0,
+                maintenance=4.0, lightness=4.0, future_value=4.0,
+                total_score=4.0, confidence=0.9,
+            ),
+            analyzed_by="gemini-decision-1",
+            is_provisional=False,
+        )
+
+    async def fake_generate(**_: object) -> PartSummary:
+        return PartSummary(
+            one_line_pitch="English fallback description",
+            problem_solved="English fallback body",
+            key_features=["mcp"],
+            is_provisional=True,
+        )
+
+    async def fake_embed(_: str) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline, "_fetch_github_bundle", fake_bundle)
+    monkeypatch.setattr(pipeline.router, "evaluate", fake_route)
+    monkeypatch.setattr(pipeline.summarizer, "generate", fake_generate)
+    monkeypatch.setattr(pipeline.embedder, "embed", fake_embed)
+
+    saved = await pipeline.analyze("o/sum-prov", "https://github.com/o/sum-prov")
+    assert saved.status == "ANALYZED"
+    assert saved.analyzed_by == "gemini-decision-1"
+    assert saved.is_provisional is True
+
+
+@pytest.mark.asyncio
+async def test_resummarize_preserves_existing_on_fallback_and_clears_provisional_on_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from git_my_parts.collector.preprocessor import TreeEntry
+    from git_my_parts.models import PartRecord
+    from git_my_parts.scorer.summarizer import PartSummary
+
+    db = CatalogDB(tmp_path / "pipe_resum_guard.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/dec1",
+            url="https://github.com/o/dec1",
+            status="ANALYZED",
+            analyzed_by="gemini-decision-1",
+            is_provisional=True,
+            one_line_pitch="기존 한국어 요약",
+            problem_solved="기존 문제 해결",
+            key_features=["기존키워드"],
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/lite",
+            url="https://github.com/o/lite",
+            status="ANALYZED",
+            analyzed_by="gemini-3.5-flash-lite",
+            is_provisional=True,
+            one_line_pitch="Old fallback",
+            problem_solved="Old body",
+            key_features=["old"],
+        )
+    )
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    async def fake_bundle(repo_id: str) -> dict:
+        return {
+            "meta": {"description": "d", "topics": []},
+            "branch": "main",
+            "commit_sha": "sha",
+            "entries": [TreeEntry(path="README.md", size=10)],
+            "readme_text": "hello",
+            "manifest_name": None,
+            "manifest_content": None,
+            "skill_md_text": "",
+        }
+
+    state = {"provisional": True}
+
+    async def fake_generate(**_: object) -> PartSummary:
+        if state["provisional"]:
+            return PartSummary(
+                one_line_pitch="English fallback",
+                problem_solved="English body",
+                key_features=["fb"],
+                is_provisional=True,
+            )
+        return PartSummary(
+            one_line_pitch="새 한국어 요약",
+            problem_solved="[언제 쓰나] 새 본문",
+            key_features=["새키워드"],
+            is_provisional=False,
+        )
+
+    async def fake_embed(_: str) -> list[float]:
+        return [0.1, 0.2, 0.3]
+
+    monkeypatch.setattr(pipeline, "_fetch_github_bundle", fake_bundle)
+    monkeypatch.setattr(pipeline.summarizer, "generate", fake_generate)
+    monkeypatch.setattr(pipeline.embedder, "embed", fake_embed)
+
+    # 1) Fallback during resummarize preserves existing summary instead of degrading it
+    preserved = await pipeline.resummarize("o/dec1")
+    assert preserved.one_line_pitch == "기존 한국어 요약"
+    assert preserved.problem_solved == "기존 문제 해결"
+    assert preserved.is_provisional is True
+
+    # 2) Successful resummarize on gemini-decision-1 clears is_provisional
+    state["provisional"] = False
+    healed_dec1 = await pipeline.resummarize("o/dec1")
+    assert healed_dec1.one_line_pitch == "새 한국어 요약"
+    assert healed_dec1.is_provisional is False
+
+    # 3) Successful resummarize on flash-lite keeps is_provisional=True for full Decision 1 heal
+    healed_lite = await pipeline.resummarize("o/lite")
+    assert healed_lite.one_line_pitch == "새 한국어 요약"
+    assert healed_lite.is_provisional is True

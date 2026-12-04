@@ -148,7 +148,7 @@ class SelfHealingWorker:
         with self.db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT repo_id, url, source_track, priority
+                SELECT repo_id, url, source_track, priority, analyzed_by
                 FROM parts_catalog
                 WHERE status = 'ANALYZED' AND is_provisional = 1
                 ORDER BY updated_at ASC
@@ -161,13 +161,19 @@ class SelfHealingWorker:
         still_provisional = 0
         for row in rows:
             repo_id = str(row["repo_id"])
+            analyzed_by = str(row["analyzed_by"] or "")
             try:
-                updated = await self.pipeline.analyze(
-                    repo_id,
-                    str(row["url"]),
-                    source_track=row["source_track"],
-                    priority=row["priority"],
-                )
+                if analyzed_by == "gemini-decision-1" and callable(
+                    getattr(self.pipeline, "resummarize", None)
+                ):
+                    updated = await self.pipeline.resummarize(repo_id)
+                else:
+                    updated = await self.pipeline.analyze(
+                        repo_id,
+                        str(row["url"]),
+                        source_track=row["source_track"],
+                        priority=row["priority"],
+                    )
             except GitHubRateLimitError as exc:
                 logger.warning(
                     "Provisional heal stopped early at repo=%s due to GitHub rate limit: %s",
