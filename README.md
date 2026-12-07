@@ -134,5 +134,4 @@ uv run pytest -q
 - [02_AI_SCORING_AND_FALLBACK_DESIGN.md](docs/02_AI_SCORING_AND_FALLBACK_DESIGN.md) — `gemini-decision-1` 정성 채점, 4단계 폴백 & Self-Audit
 - [03_STORAGE_AND_HYBRID_SEARCH_SPEC.md](docs/03_STORAGE_AND_HYBRID_SEARCH_SPEC.md) — SQLite DDL, 3단 하이브리드 검색 & 중복 그룹핑
 - [04_MCP_SERVER_AND_EXTRACTOR_ARCH.md](docs/04_MCP_SERVER_AND_EXTRACTOR_ARCH.md) — FastMCP 툴, 스마트 슬라이싱 & 웹 콘솔 아키텍처
-- [07_ANALYSIS_AND_CLASSIFICATION_REVIEW.md](docs/07_ANALYSIS_AND_CLASSIFICATION_REVIEW.md) — EGM 기반 분석·분류 고도화 아키텍처 검토 및 Phase 5 실행 로드맵
 - [ORACLE_VPS_SETUP.md](deploy/ORACLE_VPS_SETUP.md) — Oracle Cloud Always Free (1GB RAM) `systemd` 무인 운영 가이드

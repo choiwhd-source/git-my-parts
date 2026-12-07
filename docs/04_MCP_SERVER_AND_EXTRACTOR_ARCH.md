@@ -183,7 +183,6 @@ GitHub 저장소 페이지에서 매번 URL을 복사·붙여넣기하지 않고
 
 ```plaintext
 git-my-parts/
-├── GEMINI.md                       # [Project-Local] 프로젝트 개발 규칙 및 아키텍처 원칙
 ├── pyproject.toml                  # uv 패키지 및 의존성 정의
 ├── .env.example                    # GITHUB_TOKEN, GEMINI_API_KEY 등 환경변수 템플릿
 ├── docs/                           # Living SDD 상세 사양서
