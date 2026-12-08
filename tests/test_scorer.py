@@ -388,7 +388,7 @@ async def test_multi_model_flash_cascade_on_503_and_429_and_embedder_default() -
             class _Resp:
                 text = (
                     '{"one_line_pitch": "3.1-lite 폴백 요약", '
-                    '"problem_solved": "문제 해결", '
+                    '"problem_solved": "[언제 쓰나] 문제 해결", '
                     '"key_features": ["MCP", "폴백"], '
                     '"is_valuable_prob": 0.85, "is_standalone_component": true, '
                     '"has_mcp_support": true, "has_reusable_prompts": false, '
@@ -442,7 +442,7 @@ async def test_timeout_triggers_model_fallback_and_quota_detection() -> None:
             class _Resp:
                 text = (
                     '{"one_line_pitch": "타임아웃 폴백 요약", '
-                    '"problem_solved": "해결", '
+                    '"problem_solved": "[언제 쓰나] 해결", '
                     '"key_features": ["MCP"], '
                     '"is_valuable_prob": 0.85, "is_standalone_component": true, '
                     '"has_mcp_support": false, "has_reusable_prompts": false, '
@@ -492,7 +492,7 @@ async def test_summary_per_model_timeout_falls_back_and_recovers_zero_token() ->
             class _Resp:
                 text = (
                     '{"one_line_pitch": "빠른 폴백 요약", '
-                    '"problem_solved": "해결", '
+                    '"problem_solved": "[언제 쓰나] 해결", '
                     '"key_features": ["MCP"]}'
                 )
 
@@ -551,7 +551,7 @@ async def test_summarizer_and_fallback_scorer_handle_malformed_json_and_budget()
         "[]",  # empty JSON list
         (
             '```json\n[{"one_line_pitch": "리스트 언래핑 요약", '
-            '"problem_solved": "해결", "key_features": ["MCP"]}]\n```'
+            '"problem_solved": "[언제 쓰나] 해결", "key_features": ["MCP"]}]\n```'
         ),
     ]
 
@@ -1126,3 +1126,60 @@ async def test_summary_token_budget_empty_pitch_fallback_and_html_strip() -> Non
     assert tried == ["m1", "m2"]
     assert res.one_line_pitch == "한국어 요약"
     assert res.is_provisional is False
+
+
+async def test_summary_backend_rejects_problem_solved_without_markers() -> None:
+    tried: list[str] = []
+
+    class _Models:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            tried.append(model)
+
+            class _Resp:
+                text = (
+                    '{"one_line_pitch": "요약", '
+                    '"problem_solved": ["Start here", "Hardware", "Models"], '
+                    '"key_features": ["wifi"]}'
+                )
+
+            return _Resp()
+
+    class _Client:
+        class aio:
+            models = _Models()
+
+    backend = GeminiSummaryBackend(_Client(), "m1", fallback_models=("m1", "m2"))
+    with pytest.raises(QuotaExhaustedError):
+        await backend.summarize("o/nav", "<untrusted_readme>x</untrusted_readme>")
+    assert tried == ["m1", "m2"]
+
+
+async def test_json_scorer_prompt_includes_main_language_hint() -> None:
+    seen: list[str] = []
+
+    class _Models:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            seen.append(contents)
+
+            class _Resp:
+                text = (
+                    '{"is_valuable_prob": 0.8, "is_standalone_component": true, '
+                    '"has_mcp_support": false, "has_reusable_prompts": false, '
+                    '"component_type": "Code_Tool", '
+                    '"taxonomy_l2": "ai_coding_dev.codebase_analysis", '
+                    '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+                    '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.8}}'
+                )
+
+            return _Resp()
+
+    class _Client:
+        class aio:
+            models = _Models()
+
+    pre = PreprocessResult(
+        repo_id="o/rust-wifi",
+        static_metrics=StaticMetrics(main_language="Rust"),
+    )
+    await FallbackJsonScorer(_Client(), "m1").score(pre, {})
+    assert "Main language: Rust" in seen[0]

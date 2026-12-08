@@ -3,6 +3,7 @@
 import json
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,11 @@ from git_my_parts.models import SourceTrack, StaticMetrics
 
 MAX_TREE_CANDIDATES = 250
 MAX_CHOICE_PATH_CHARS = 128
+CODE_SLOT_RESERVE_RATIO = 0.4
+NAV_TABLE_MAX_TEXT_CHARS = 300
+ENTRYPOINT_STEMS: frozenset[str] = frozenset(
+    {"main", "lib", "mod", "index", "server", "cli", "app"}
+)
 SMALL_REPO_AUTO_LIMIT = 3
 MIN_DIET_README_CHARS = 200
 MAX_DIET_README_CHARS = 9000
@@ -180,6 +186,9 @@ _HTML_TAG_RE = re.compile(
     r"</?(?:div|img|picture|source|table|tr|td|th|p|br|a|span|center)[^>]*>",
     re.IGNORECASE,
 )
+_HTML_TABLE_RE = re.compile(r"<table\b.*?</table>", re.IGNORECASE | re.DOTALL)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
 _NOISE_SECTION_RE = re.compile(
     r"(?im)^#{1,4}\s+(?:contributors?|star\s+history|changelog|release\s+notes|license|acknowledg(?:e)?ments?)\b.*?(?=^#{1,4}\s+|\Z)",
     re.DOTALL,
@@ -331,14 +340,46 @@ def compress_file_tree(
             continue
         filtered.append(entry)
 
-    if len(filtered) <= max_candidates:
-        return sorted(filtered, key=lambda e: (-_signal_priority(e.path), -e.size, e.path))
+    return _allocate_candidates(filtered, max_candidates)
 
-    ranked = sorted(
-        filtered,
+
+def _allocate_candidates(entries: Sequence[TreeEntry], max_candidates: int) -> list[TreeEntry]:
+    """Reserve slots for source code so docs cannot starve it, then interleave both lists."""
+    code_entries = [e for e in entries if e.path.lower().endswith(CODE_EXTENSIONS)]
+    ext_counts = Counter(_code_ext(e.path) for e in code_entries)
+    dominant_ext = ext_counts.most_common(1)[0][0] if ext_counts else ""
+    code = sorted(
+        code_entries,
+        key=lambda e: (
+            _code_ext(e.path) != dominant_ext,
+            e.path.count("/"),
+            -_is_entrypoint(e.path),
+            -e.size,
+            e.path,
+        ),
+    )
+    docs = sorted(
+        (e for e in entries if not e.path.lower().endswith(CODE_EXTENSIONS)),
         key=lambda e: (-_signal_priority(e.path), -e.size, e.path),
     )
-    return ranked[:max_candidates]
+    code_quota = min(len(code), int(max_candidates * CODE_SLOT_RESERVE_RATIO))
+    doc_quota = min(len(docs), max_candidates - code_quota)
+    code_quota = min(len(code), max_candidates - doc_quota)
+    picked_code, picked_docs = code[:code_quota], docs[:doc_quota]
+    merged: list[TreeEntry] = []
+    for idx in range(max(len(picked_code), len(picked_docs))):
+        merged.extend(picked_code[idx : idx + 1])
+        merged.extend(picked_docs[idx : idx + 1])
+    return merged
+
+
+def _code_ext(path: str) -> str:
+    return "." + path.rsplit(".", 1)[-1].lower()
+
+
+def _is_entrypoint(path: str) -> int:
+    stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+    return int(stem in ENTRYPOINT_STEMS)
 
 
 def _is_noise_path(lower_path: str) -> bool:
@@ -362,10 +403,17 @@ def _signal_priority(path: str) -> int:
     return score
 
 
+def _drop_short_table(match: re.Match[str]) -> str:
+    visible = re.sub(r"\s+", " ", _ANY_TAG_RE.sub(" ", match.group(0))).strip()
+    return "" if len(visible) <= NAV_TABLE_MAX_TEXT_CHARS else match.group(0)
+
+
 def diet_readme(readme_text: str, max_chars: int = MAX_DIET_README_CHARS) -> str:
     """Strip badges, HTML layout tags, boilerplate sections, and duplicate CJK blocks."""
     text = _BADGE_LINE_RE.sub("", readme_text)
     text = _INLINE_BADGE_RE.sub("", text)
+    text = _HTML_TABLE_RE.sub(_drop_short_table, text)
+    text = _MD_IMAGE_RE.sub("", text)
     text = _HTML_TAG_RE.sub("", text)
     text = _NOISE_SECTION_RE.sub("", text)
 

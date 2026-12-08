@@ -44,6 +44,9 @@ _SUMMARY_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+PROBLEM_SOLVED_MARKERS: tuple[str, ...] = ("[언제 쓰나]", "[적용 방식]", "[기대 결과]")
+
+
 def normalize_problem_solved(raw: Any) -> str:
     """Normalize problem_solved from list or Python list-repr string into newline text."""
     if raw is None:
@@ -217,9 +220,12 @@ class GeminiSummaryBackend:
                         if kw and kw.lower() not in seen_kw:
                             seen_kw.add(kw.lower())
                             dedup_features.append(kw)
+                problem_solved = normalize_problem_solved(data.get("problem_solved", ""))
+                if not any(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS):
+                    raise ValueError("problem_solved lacks required section markers")
                 return PartSummary(
                     one_line_pitch=pitch,
-                    problem_solved=normalize_problem_solved(data.get("problem_solved", "")),
+                    problem_solved=problem_solved,
                     key_features=dedup_features[:8],
                     is_provisional=False,
                 )

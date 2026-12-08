@@ -239,6 +239,7 @@ class GeminiDecisionScorer:
             meta_lines.append(f"Description: {preprocessed.description}")
         if preprocessed.topics:
             meta_lines.append(f"Topics: {', '.join(preprocessed.topics[:12])}")
+        meta_lines.append(f"Main language: {preprocessed.static_metrics.main_language}")
         meta_lines.append(f"Dependency: {preprocessed.dependency.summary}")
         meta_lines.append(preprocessed.sandboxed_readme)
         prompt_context = "\n".join(meta_lines)
@@ -297,6 +298,7 @@ class FallbackJsonScorer:
             f"Candidate paths: {preprocessed.candidate_paths[:80]}\n"
             f"Repository: {preprocessed.repo_id}\n"
             f"{desc_line}{topics_line}"
+            f"Main language: {preprocessed.static_metrics.main_language}\n"
             f"Dependency: {preprocessed.dependency.summary}\n"
             f"{preprocessed.sandboxed_readme}"
         )

@@ -313,3 +313,56 @@ def test_stage2_drop_preserves_basic_static_metrics() -> None:
     assert dropped_awesome.drop_reason == "pure_awesome_bookmark"
     assert dropped_awesome.static_metrics.stars == 5000
     assert dropped_awesome.static_metrics.forks == 300
+
+
+def test_diet_readme_drops_navigation_card_table_and_markdown_images() -> None:
+    readme = (
+        "# Proj\n\n"
+        '<table>\n<tr>\n<td><a href="docs/a.md"><img src="a.svg" alt="Start here" /></a><br/>'
+        '<a href="docs/a.md">Start here</a></td>\n'
+        '<td><a href="hw/README.md">Hardware</a></td>\n'
+        '<td><a href="https://hf.co/m">Models</a></td>\n</tr>\n</table>\n\n'
+        "![Hero banner alt](assets/hero.svg)\n\n"
+        "Turns commodity WiFi signals into presence and vital sign sensing.\n"
+    )
+    result = diet_readme(readme)
+    assert "Start here" not in result
+    assert "Hardware" not in result
+    assert "Hero banner alt" not in result
+    assert "Turns commodity WiFi signals" in result
+
+
+def test_diet_readme_keeps_data_table_with_long_text() -> None:
+    cell = "Measured throughput across many configurations of the benchmark harness. "
+    readme = "# P\n\n<table><tr><td>" + cell * 6 + "</td></tr></table>\n\nBody text here.\n"
+    assert "Measured throughput" in diet_readme(readme)
+
+
+def test_compress_file_tree_reserves_slots_for_code_and_interleaves() -> None:
+    entries = [TreeEntry(path=f"docs/research/note_{i:03d}.md", size=9000 - i) for i in range(400)]
+    entries += [TreeEntry(path=f"crates/core/src/mod_{i:03d}.rs", size=50 + i) for i in range(300)]
+    entries.append(TreeEntry(path="src/main.rs", size=10))
+
+    compressed = compress_file_tree(entries)
+    paths = [e.path for e in compressed]
+
+    assert len(paths) == MAX_TREE_CANDIDATES
+    assert sum(p.endswith(".rs") for p in paths) >= int(MAX_TREE_CANDIDATES * 0.4)
+    assert "src/main.rs" in paths
+    head = paths[:80]
+    assert any(p.endswith(".rs") for p in head) and any(p.endswith(".md") for p in head)
+
+
+def test_compress_file_tree_gives_unused_code_slots_back_to_docs() -> None:
+    entries = [TreeEntry(path=f"docs/n_{i:03d}.md", size=100 + i) for i in range(300)]
+    entries.append(TreeEntry(path="src/app.py", size=10))
+    paths = [e.path for e in compress_file_tree(entries)]
+    assert len(paths) == MAX_TREE_CANDIDATES
+    assert "src/app.py" in paths
+
+
+def test_compress_file_tree_prefers_dominant_code_language_over_shallow_scripts() -> None:
+    entries = [TreeEntry(path=f"v2/crates/src/mod_{i:03d}.rs", size=100 + i) for i in range(200)]
+    entries += [TreeEntry(path="install.sh", size=900), TreeEntry(path="ui/app.js", size=900)]
+    paths = [e.path for e in compress_file_tree(entries)]
+    assert sum(p.endswith(".rs") for p in paths) == 200

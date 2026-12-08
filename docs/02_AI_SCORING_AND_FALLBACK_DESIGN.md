@@ -77,7 +77,7 @@
   - 따라서 통과한 모든 알짜 부품에 대해 `Gemini Flash-Lite`를 호출하여 **한국어 핵심 설명과 한/영 기술 키워드가 모두 포함된 구조화 요약**을 생성한다.
 - **출력 포맷 (JSON, `response_schema` 강제, 최대 1,024토큰):**
   - `one_line_pitch` (`STRING`): 핵심 영문 기술명을 괄호 등으로 자연스럽게 병기한 한국어 한 줄 정의 (`+` 기호 구분자 금지)
-  - `problem_solved` (`STRING`): `[언제 쓰나]`, `[적용 방식]`, `[기대 결과]` 3줄을 `\n`으로 결합한 단일 문자열 (`normalize_problem_solved()`로 리스트/문자열 표현 방어)
+  - `problem_solved` (`STRING`): `[언제 쓰나]`, `[적용 방식]`, `[기대 결과]` 3줄을 `\n`으로 결합한 단일 문자열 (`normalize_problem_solved()`로 리스트/문자열 표현 방어). **출력 검증:** 정규화 결과에 세 마커가 모두 없으면 `ValueError`로 취급해 다음 모델로 폴백하고, 전 모델이 실패하면 0토큰 폴백 요약(`is_provisional = True`)으로 강등한다(README 메뉴 단어를 그대로 베낀 요약이 정상값으로 저장되는 것을 차단).
   - `key_features` (`ARRAY<STRING>`): 특정 도메인 예시 복붙(Few-shot Anchoring)을 방지하기 위해 예시 키워드 없이 실제 README·기능에서 추출한 한/영 키워드 6~8개
 - **429 비상 폴백 (Zero-Token Fallback):** 만약 대량 초기 시드 적재 등으로 인해 당일 `Flash-Lite` 할당량까지 모두 소진된 경우에만, Python이 `GitHub description + topics + 정제된 README 첫 번째 본문 문단(300자)`을 결합해 임시 요약(`is_provisional = True`)으로 저장하고 익일 Self-Healing 시점에 한국어 요약으로 업그레이드한다.
 - **비정상 JSON 방어 & 전체 요약 시간 예산 상한:** `parse_json_object()` 공용 헬퍼로 빈 응답, 마크다운 코드펜스(```` ```json ````), 1원소 JSON 배열(`[ {...} ]`)을 안전하게 언래핑·검증하고 파싱/타입 오류 시 다음 모델로 폴백한다. 또한 모델별 `20.0s` 타임아웃과 별도로 **전체 요약 시간 예산 상한(`SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0`)**을 적용해 다중 모델 누적 지연(`> 80s`)을 차단하며, 잔여 예산 `<= 1.0s` 시 즉시 0토큰 폴백 요약으로 강등한다.
