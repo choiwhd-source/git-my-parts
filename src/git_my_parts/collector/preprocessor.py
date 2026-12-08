@@ -18,6 +18,15 @@ ENTRYPOINT_STEMS: frozenset[str] = frozenset(
     {"main", "lib", "mod", "index", "server", "cli", "app"}
 )
 SMALL_REPO_AUTO_LIMIT = 3
+MAX_EXTRA_MANIFESTS = 3
+EXTRA_MANIFEST_MAX_SLASHES = 3
+EXTRA_MANIFEST_SKIP_TOKENS: tuple[str, ...] = (
+    "example",
+    "fixture",
+    "sample",
+    "demo",
+    "template",
+)
 MIN_DIET_README_CHARS = 200
 MAX_DIET_README_CHARS = 9000
 AWESOME_EXTERNAL_DENSITY_THRESHOLD = 0.60
@@ -523,14 +532,40 @@ def find_blocked_keyword(
     return None
 
 
+def root_manifest_is_empty(manifest_name: str | None, manifest_content: str | None) -> bool:
+    """Return True when the root manifest is missing or declares no packages."""
+    if not manifest_name or not manifest_content:
+        return True
+    return not _parse_manifest_packages(manifest_name, manifest_content)
+
+
+def select_extra_manifest_paths(tree_paths: Sequence[str]) -> list[str]:
+    """Pick up to MAX_EXTRA_MANIFESTS non-root manifests (workspace members) from the tree."""
+    names = {n.lower() for n in MANIFEST_FILENAMES}
+    picked: list[tuple[int, str]] = []
+    for path in tree_paths:
+        lower = path.lower()
+        depth = path.count("/")
+        if depth == 0 or depth > EXTRA_MANIFEST_MAX_SLASHES:
+            continue
+        if lower.rsplit("/", 1)[-1] not in names or _is_noise_path(lower):
+            continue
+        if any(token in lower for token in EXTRA_MANIFEST_SKIP_TOKENS):
+            continue
+        picked.append((depth, path))
+    return [path for _, path in sorted(picked)[:MAX_EXTRA_MANIFESTS]]
+
+
 def extract_dependency_weight(
     manifest_name: str | None,
     manifest_content: str | None,
     *,
     tree_paths: Sequence[str] = (),
+    extra_manifests: Sequence[tuple[str, str]] = (),
 ) -> DependencyResult:
-    """Parse a root dependency manifest into a 1-5 dependency weight and summary."""
-    if not manifest_name or not manifest_content:
+    """Parse the root manifest (plus workspace members when the root is empty) into weight 1-5."""
+    has_root = bool(manifest_name and manifest_content)
+    if not has_root and not extra_manifests:
         return DependencyResult(
             weight=1,
             package_count=0,
@@ -538,7 +573,17 @@ def extract_dependency_weight(
             summary="0 packages (Pure Spec/Prompt/Workflow)",
         )
 
-    packages = _parse_manifest_packages(manifest_name, manifest_content)
+    root_name = manifest_name or ""
+    packages = _parse_manifest_packages(root_name, manifest_content or "") if has_root else []
+    used_extras = 0
+    if not packages and extra_manifests:
+        merged: dict[str, None] = {}
+        for extra_name, extra_content in extra_manifests:
+            for pkg in _parse_manifest_packages(extra_name, extra_content):
+                merged[pkg] = None
+        packages = list(merged)
+        used_extras = len(extra_manifests)
+    manifest_name = root_name or extra_manifests[0][0]
     heavy = sorted({pkg for pkg in packages if pkg.lower() in HEAVY_PACKAGES})
     count = len(packages)
 
@@ -579,7 +624,8 @@ def extract_dependency_weight(
         weight = 4
 
     heavy_note = f"; heavy: {', '.join(heavy)}" if heavy else ""
-    summary = f"{count} packages ({manifest_name}{heavy_note})"
+    workspace_note = f" + {used_extras} workspace manifests" if used_extras else ""
+    summary = f"{count} packages ({manifest_name}{workspace_note}{heavy_note})"
     return DependencyResult(
         weight=weight,
         package_count=count,
@@ -718,6 +764,7 @@ def preprocess_repository(
     min_stars: int = 0,
     manifest_name: str | None = None,
     manifest_content: str | None = None,
+    extra_manifests: Sequence[tuple[str, str]] = (),
     stars: int = 0,
     forks: int = 0,
     main_language: str = "Unknown",
@@ -812,7 +859,9 @@ def preprocess_repository(
             static_metrics=base_static_metrics,
         )
 
-    dep = extract_dependency_weight(manifest_name, manifest_content, tree_paths=raw_paths)
+    dep = extract_dependency_weight(
+        manifest_name, manifest_content, tree_paths=raw_paths, extra_manifests=extra_manifests
+    )
     flags = detect_static_flags(
         raw_paths, manifest_content=manifest_content, readme_text=readme_text
     )

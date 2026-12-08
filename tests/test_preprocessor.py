@@ -7,6 +7,8 @@ from git_my_parts.collector.preprocessor import (
     extract_dependency_weight,
     filter_awesome_bookmark,
     preprocess_repository,
+    root_manifest_is_empty,
+    select_extra_manifest_paths,
 )
 
 
@@ -366,3 +368,82 @@ def test_compress_file_tree_prefers_dominant_code_language_over_shallow_scripts(
     entries += [TreeEntry(path="install.sh", size=900), TreeEntry(path="ui/app.js", size=900)]
     paths = [e.path for e in compress_file_tree(entries)]
     assert sum(p.endswith(".rs") for p in paths) == 200
+
+
+def test_select_extra_manifest_paths_skips_root_noise_and_caps() -> None:
+    paths = [
+        "package.json",
+        "apps/web/package.json",
+        "apps/api/package.json",
+        "packages/ui/package.json",
+        "packages/core/package.json",
+        "node_modules/x/package.json",
+        "examples/demo/package.json",
+        "apps/web/src/deep/er/package.json",
+        "README.md",
+    ]
+    assert select_extra_manifest_paths(paths) == [
+        "apps/api/package.json",
+        "apps/web/package.json",
+        "packages/core/package.json",
+    ]
+
+
+def test_extract_dependency_weight_aggregates_workspace_manifests_when_root_empty() -> None:
+    extras = [
+        ("package.json", '{"dependencies": {"react": "1", "next": "1", "zod": "1"}}'),
+        ("package.json", '{"dependencies": {"electron": "1", "zod": "1", "a": "1", "b": "1"}}'),
+    ]
+    dep = extract_dependency_weight(
+        "package.json", '{"name": "root", "private": true}', extra_manifests=extras
+    )
+    assert dep.package_count == 6
+    assert dep.weight == 3
+    assert "+ 2 workspace manifests" in dep.summary
+
+    no_root = extract_dependency_weight(None, None, extra_manifests=extras[:1])
+    assert no_root.package_count == 3 and no_root.weight == 2
+
+
+def test_extract_dependency_weight_ignores_extras_when_root_has_packages() -> None:
+    dep = extract_dependency_weight(
+        "package.json",
+        '{"dependencies": {"zod": "1"}}',
+        extra_manifests=[("package.json", '{"dependencies": {"react": "1", "next": "1"}}')],
+    )
+    assert dep.package_count == 1
+    assert "workspace" not in dep.summary
+
+
+def test_root_manifest_is_empty_detection() -> None:
+    assert root_manifest_is_empty(None, None) is True
+    assert root_manifest_is_empty("package.json", '{"name": "r"}') is True
+    assert root_manifest_is_empty("package.json", '{"dependencies": {"a": "1"}}') is False
+
+
+async def test_fetch_manifests_fetches_members_only_for_empty_root() -> None:
+    import httpx
+
+    from git_my_parts.collector.manifest_fetcher import fetch_manifests
+
+    requested: list[str] = []
+    bodies = {
+        "/o/r/main/package.json": '{"name": "root"}',
+        "/o/r/main/apps/web/package.json": '{"dependencies": {"react": "1"}}',
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        body = bodies.get(request.url.path)
+        return httpx.Response(200, text=body) if body else httpx.Response(404)
+
+    paths = ["package.json", "apps/web/package.json", "apps/gone/package.json"]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        got = await fetch_manifests(client, "o/r", "main", paths)
+        assert got.root_name == "package.json"
+        assert got.extras == [("package.json", '{"dependencies": {"react": "1"}}')]
+
+        requested.clear()
+        bodies["/o/r/main/package.json"] = '{"dependencies": {"a": "1"}}'
+        got = await fetch_manifests(client, "o/r", "main", paths)
+        assert got.extras == [] and requested == ["/o/r/main/package.json"]

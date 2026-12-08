@@ -1183,3 +1183,54 @@ async def test_json_scorer_prompt_includes_main_language_hint() -> None:
     )
     await FallbackJsonScorer(_Client(), "m1").score(pre, {})
     assert "Main language: Rust" in seen[0]
+
+
+async def test_json_scorer_constrains_paths_to_candidates_and_backfills_code() -> None:
+    reply: dict[str, str] = {}
+    prompts: list[str] = []
+
+    class _Models:
+        async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            prompts.append(contents)
+
+            class _Resp:
+                text = reply["text"]
+
+            return _Resp()
+
+    class _Client:
+        class aio:
+            models = _Models()
+
+    base = (
+        '{"is_valuable_prob": 0.8, "component_type": "Code_Tool", '
+        '"taxonomy_l2": "ai_coding_dev.codebase_analysis", '
+        '"qualitative": {"arch_doc_quality": 4.0, "performance": 4.0, '
+        '"compatibility": 4.0, "future_value": 4.0, "confidence": 0.8}, '
+    )
+    pre = PreprocessResult(
+        repo_id="o/mono",
+        candidate_paths=["src/lib.rs", "docs/a.md", "src/main.rs", "docs/b.md", "src/x.rs"],
+    )
+    scorer = FallbackJsonScorer(_Client(), "m1")
+
+    reply["text"] = (
+        base + '"core_code_paths": ["src/lib.rs", "made/up.rs"], "core_spec_paths": ["docs/a.md"]}'
+    )
+    dec = await scorer.score(pre, {})
+    assert dec.core_code_paths == ["src/lib.rs"]
+    assert dec.core_spec_paths == ["docs/a.md"]
+    assert "ONLY from Candidate paths" in prompts[0]
+
+    reply["text"] = base + '"core_code_paths": [], "core_prompt_paths": [], "core_spec_paths": []}'
+    dec = await scorer.score(pre, {})
+    assert dec.core_code_paths == ["src/lib.rs", "src/main.rs", "src/x.rs"]
+
+
+def test_zero_token_fallback_summary_strips_markdown_links() -> None:
+    summary = zero_token_fallback_summary(
+        "",
+        [],
+        "# T\n\nIt is built on [OpenCode](https://opencode.ai) and [docs](./a.md) today.",
+    )
+    assert summary.problem_solved == "It is built on OpenCode and docs today."

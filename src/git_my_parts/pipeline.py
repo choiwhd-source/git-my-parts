@@ -10,9 +10,9 @@ import httpx
 from google import genai
 from google.genai import types
 
+from git_my_parts.collector.manifest_fetcher import fetch_manifests
 from git_my_parts.collector.preprocessor import (
     DEFAULT_MIN_STARS,
-    MANIFEST_FILENAMES,
     NICHE_MIN_STARS,
     NICHE_TOPICS,
     PRIORITY_ROOT_DIRS,
@@ -184,18 +184,7 @@ class RepoPipeline:
                         readme_text = r_resp.text
                         break
 
-            manifest_name: str | None = None
-            manifest_content: str | None = None
-            path_set = {e.path for e in entries}
-            for cand in MANIFEST_FILENAMES:
-                if cand in path_set:
-                    m_resp = await client.get(
-                        f"https://raw.githubusercontent.com/{repo_id}/{branch}/{cand}"
-                    )
-                    if m_resp.status_code == 200:
-                        manifest_name = cand
-                        manifest_content = m_resp.text
-                        break
+            manifests = await fetch_manifests(client, repo_id, branch, [e.path for e in entries])
 
             skill_md_text = ""
             skill_md_path = pick_primary_skill_md_path([e.path for e in entries])
@@ -212,8 +201,9 @@ class RepoPipeline:
             "commit_sha": commit_sha,
             "entries": entries,
             "readme_text": readme_text,
-            "manifest_name": manifest_name,
-            "manifest_content": manifest_content,
+            "manifest_name": manifests.root_name,
+            "manifest_content": manifests.root_content,
+            "extra_manifests": manifests.extras,
             "skill_md_text": skill_md_text,
         }
 
@@ -308,6 +298,7 @@ class RepoPipeline:
                 min_stars=min_stars,
                 manifest_name=bundle["manifest_name"],
                 manifest_content=bundle["manifest_content"],
+                extra_manifests=bundle.get("extra_manifests") or (),
                 stars=int(meta.get("stargazers_count", 0)),
                 forks=int(meta.get("forks_count", 0)),
                 main_language=str(meta.get("language") or "Unknown"),

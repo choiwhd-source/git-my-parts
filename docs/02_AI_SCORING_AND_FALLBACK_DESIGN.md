@@ -91,7 +91,7 @@
 ### 4.1 4단계 폴백 체인 (Fallback Chain)
 - **Tier 1 (메인):** `gemini-decision-1` (판단·채점·파일선택) + `gemini-flash-lite` (통과본 3줄 요약)
 - **Tier 2 (Decision 1 `429`/`503` 초과 시):** `Flash-Lite` 계열(`gemini-3.5-flash-lite` → `3.1-flash-lite`, `flash-lite` 할당량 1,500)의 Structured Output(JSON)으로 판단·채점·요약을 통합 대체 → DB에 **`is_provisional = True`** 기록.
-- **Tier 3 (Flash-Lite까지 소진 시):** `Flash` 계열(`gemini-3.8-flash` → `3.7` → `3.6` → `3.5-flash`, `flash` 할당량 500)로 동일 처리 → **`is_provisional = True`** 기록. (`FallbackJsonScorer`는 `parse_json_object()`로 비정상 JSON/리스트를 방어하며 `ServerError`/`429`/파싱 오류 시 다음 후보 모델로 자동 폴백한다.)
+- **Tier 3 (Flash-Lite까지 소진 시):** `Flash` 계열(`gemini-3.8-flash` → `3.7` → `3.6` → `3.5-flash`, `flash` 할당량 500)로 동일 처리 → **`is_provisional = True`** 기록. (`FallbackJsonScorer`는 `parse_json_object()`로 비정상 JSON/리스트를 방어하며 `ServerError`/`429`/파싱 오류 시 다음 후보 모델로 자동 폴백한다.) **경로 선택 제약:** `FallbackJsonScorer`는 프롬프트에서 `core_code_paths`(최대 3), `core_prompt_paths`(최대 2), `core_spec_paths`(최대 2)를 Candidate paths에서만 고르도록 지시하고, 응답 경로를 후보 목록과 교집합으로 필터링한다. 세 목록이 모두 비면 후보 중 코드 확장자 파일 상위 3개로 보충한다(환각 경로·빈 배열로 `fetch_part_code` 대상이 사라지는 것을 방지).
 - **Tier 4 (모든 Google AI Studio 일일 할당량 소진 시):**
   - 에러로 종료하지 않고, 남은 레포를 DB에 `status = 'PENDING'` 상태로 보존.
   - **익일 할당량 리셋 시각(UTC 00:00 / KST 09:00 이후)** 스케줄러가 `P0 → P1 → P2` 순으로 자동 재개.
@@ -100,7 +100,7 @@
 - **P0 예약제:** 일일 `Decision 1` 가용 호출량의 **20%는 P0(수동 URL 입력)** 전용으로 남겨두고, P1/P2 배치 작업은 80% 도달 시 익일로 이월.
 - **유형별 임계치 및 고스타 경계선 승격:** `Prompt_Skill`과 `Planning_Spec_Workflow`는 `threshold = 0.60`을 적용하고, Stage 3a 입력에 GitHub `description`·`topics`를 포함한다. 또한 `threshold - 0.10 <= is_valuable_prob < threshold` 경계 구간이더라도 `stars >= 10,000` 및 `total_score >= 3.8`을 충족하는 고검증 레포는 `SKIPPED` 대신 `ANALYZED` + `needs_review = True`로 승격한다.
 - **신뢰도 폴백:** `Decision 1`의 `confidence < 0.65`인 애매한 레포는 `needs_review = True` 플래그를 달아 추후 검토 대상으로 분리.
-- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다.
+- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다. 대상은 `is_provisional = True` 레코드에 더해, **정상 상태이지만 `problem_solved`가 비어 있지 않고 세 섹션 마커가 모두 없는 레코드**(과거 검증 없이 저장된 깨진 요약)를 포함하며, 요약이 마커를 갖출 때만 업그레이드로 집계한다. 요약 비대상(`problem_solved = ''`) 레코드는 제외한다.
 - **설정 주도형 채점 정책 (`ScoringPolicy` + `SYSTEM_CONFIG_SPECS`):** 팩트 채점 수치(`score.trend.star_log_slope=0.72`, `score.trend.star_weight=0.60`, `score.quality.non_code_single_template_bonus=1.20`, `score.lightness.non_code_manifest_penalty=0.50`, `score.maintenance.no_release_activity_base=4.00`)와 검토 기준(`review.*`)을 `system_config`로 외부화하여 코드 수정 없이 `/settings`에서 튜닝할 수 있다. 또한 `pyproject.toml`의 `dynamic = ["dependencies"]`·`[tool.poetry.dependencies]`·`requirements/`·`setup.py`를 감지해 대형 Python 프레임워크가 `0 packages` 만점으로 오판되는 문제를 차단한다. 이미 `ANALYZED` 상태인 레포는 `uv run gmp heal --rescore-facts`(DB 기준 즉시 0토큰 재계산) 또는 `--rescore-facts --refresh-github`(GitHub 메타데이터·트리·manifest만 경량 재조회 후 0 LLM 토큰으로 유지보수·트렌드·가벼움 일괄 재계산)로 기존 정성 점수와 요약을 보존한 채 최신 정책을 반영할 수 있다.
 
 ---

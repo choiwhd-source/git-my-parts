@@ -8,10 +8,8 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict
 
-from git_my_parts.collector.preprocessor import (
-    MANIFEST_FILENAMES,
-    extract_dependency_weight,
-)
+from git_my_parts.collector.manifest_fetcher import fetch_manifests
+from git_my_parts.collector.preprocessor import extract_dependency_weight
 from git_my_parts.collector.trending import (
     GitHubRateLimitError,
     compute_rate_limit_wait_seconds,
@@ -26,6 +24,7 @@ from git_my_parts.models import (
 )
 from git_my_parts.pipeline import RepoPipeline
 from git_my_parts.scorer.fact_scorer import compute_fact_scores
+from git_my_parts.scorer.summarizer import PROBLEM_SOLVED_MARKERS
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.storage.dedup_grouper import reevaluate_cluster_primary
 
@@ -42,6 +41,10 @@ class QueueRunStats(BaseModel):
     succeeded: int = 0
     retried: int = 0
     failed_permanent: int = 0
+
+
+def _is_summary_healthy(problem_solved: str) -> bool:
+    return not problem_solved or any(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS)
 
 
 class HealRunStats(BaseModel):
@@ -144,17 +147,19 @@ class SelfHealingWorker:
         )
 
     async def heal_provisional_parts(self, *, limit: int = 5) -> HealRunStats:
-        """Re-score provisional ANALYZED parts and re-elect duplicate cluster primaries."""
+        """Re-score provisional parts and re-summarize summaries lacking section markers."""
+        no_marker_sql = " AND ".join("instr(problem_solved, ?) = 0" for _ in PROBLEM_SOLVED_MARKERS)
         with self.db.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT repo_id, url, source_track, priority, analyzed_by
                 FROM parts_catalog
-                WHERE status = 'ANALYZED' AND is_provisional = 1
+                WHERE status = 'ANALYZED'
+                  AND (is_provisional = 1 OR (problem_solved != '' AND {no_marker_sql}))
                 ORDER BY updated_at ASC
                 LIMIT ?
                 """,
-                (limit,),
+                (*PROBLEM_SOLVED_MARKERS, limit),
             ).fetchall()
 
         upgraded = 0
@@ -190,7 +195,7 @@ class SelfHealingWorker:
                 )
                 still_provisional += 1
                 continue
-            if not updated.is_provisional:
+            if not updated.is_provisional and _is_summary_healthy(updated.problem_solved):
                 upgraded += 1
                 reevaluate_cluster_primary(self.db, repo_id)
             else:
@@ -260,25 +265,15 @@ async def _fetch_lightweight_github_facts(
                     if item.get("type") == "blob"
                 ]
 
-    manifest_name: str | None = None
-    manifest_content: str | None = None
-    path_set = set(raw_paths)
-    for cand in MANIFEST_FILENAMES:
-        if cand in path_set:
-            m_resp = await client.get(
-                f"https://raw.githubusercontent.com/{repo_id}/{branch}/{cand}"
-            )
-            if m_resp.status_code == 200:
-                manifest_name = cand
-                manifest_content = m_resp.text
-                break
+    manifests = await fetch_manifests(client, repo_id, branch, raw_paths)
 
     return {
         "meta": meta,
         "commit_sha": commit_sha,
         "raw_paths": raw_paths,
-        "manifest_name": manifest_name,
-        "manifest_content": manifest_content,
+        "manifest_name": manifests.root_name,
+        "manifest_content": manifests.root_content,
+        "extra_manifests": manifests.extras,
     }
 
 
@@ -440,6 +435,7 @@ async def rescore_analyzed_facts(
                 bundle.get("manifest_name"),
                 bundle.get("manifest_content"),
                 tree_paths=raw_paths,
+                extra_manifests=bundle.get("extra_manifests") or (),
             )
             metrics = StaticMetrics(
                 stars=new_stars,

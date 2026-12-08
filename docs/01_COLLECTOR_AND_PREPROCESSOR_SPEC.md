@@ -160,6 +160,7 @@
   - Python: `pyproject.toml`, `requirements.txt`
   - Node/TS: `package.json`
   - Rust/Go/C++: `Cargo.toml`, `go.mod`, `CMakeLists.txt`
+- **워크스페이스 모노레포 보강 조회:** 루트 매니페스트가 존재하지만 패키지가 0개이거나(`pnpm`/`cargo` 워크스페이스 루트는 `dependencies`가 비어 있음) 루트 매니페스트가 없는 경우에만, Git Trees에서 깊이 1~3의 하위 매니페스트(`apps/*/package.json` 등)를 경로·이름 순으로 **최대 3개** 추가 조회해 패키지를 합집합으로 집계한다. `node_modules/`, `vendor/`, `tests/`, `examples/`, `fixtures/`, `docs/` 등 노이즈 경로는 제외한다. 요약 문자열에는 `+ N workspace manifests`를 표기한다. 루트에 패키지가 1개 이상이면 추가 조회하지 않으며(기존 동작 유지), 샘플링(최대 3개)이므로 하위 패키지 전체를 센 값이 아니다.
 - **순수 기획/설계/프롬프트 레포 예외 처리:** 매니페스트 파일이 존재하지 않고 마크다운/템플릿/룰 파일 위주로 구성된 레포지토리는 외부 런타임 의존성이 없으므로 `dependency_weight = 1` (초경량, `"0 packages (Pure Spec/Prompt/Workflow)"`)로 자동 부여한다.
 - **자동 요약 생성:** 패키지 총 개수 및 무거운 의존성(`torch`, `tensorflow`, `cuda`, `playwright`, `docker`, `langchain`, `ray` 등) 포함 여부를 1~2줄 텍스트로 압축하여 AI 입력에 첨부하고, 정량 점수(`dependency_weight`: 1~5 등급)로도 함께 기록한다.
 

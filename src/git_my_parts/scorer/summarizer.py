@@ -115,6 +115,7 @@ def zero_token_fallback_summary(
         if not stripped_block or stripped_block.startswith("#"):
             continue
         no_tags = re.sub(r"<[^>]+>", " ", stripped_block)
+        no_tags = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", no_tags)
         normalized = re.sub(r"\s+", " ", no_tags).strip()
         if normalized and not normalized.startswith("#"):
             first_para = normalized[:300]

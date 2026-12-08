@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from git_my_parts.collector.preprocessor import PreprocessResult
+from git_my_parts.collector.preprocessor import CODE_EXTENSIONS, PreprocessResult
 from git_my_parts.models import TAXONOMY_L2_LABELS, TAXONOMY_L2_TO_L1, ComponentType
 from git_my_parts.scorer.rubric_blender import QualitativeScores
 
@@ -296,6 +296,8 @@ class FallbackJsonScorer:
             f"Allowed component_type: {list(COMPONENT_TYPE_CRITERIA.keys())}\n"
             f"Allowed taxonomy_l2: {list(TAXONOMY_L2_CHOICES)}\n"
             f"Candidate paths: {preprocessed.candidate_paths[:80]}\n"
+            "Fill core_code_paths (max 3), core_prompt_paths (max 2), core_spec_paths (max 2) "
+            "ONLY from Candidate paths; use [] when nothing fits.\n"
             f"Repository: {preprocessed.repo_id}\n"
             f"{desc_line}{topics_line}"
             f"Main language: {preprocessed.static_metrics.main_language}\n"
@@ -316,7 +318,9 @@ class FallbackJsonScorer:
                 )
                 self.model_name = candidate
                 data = parse_json_object(getattr(response, "text", None))
-                return DecisionResult.model_validate(data)
+                return _constrain_paths(
+                    DecisionResult.model_validate(data), preprocessed.candidate_paths
+                )
             except Exception as exc:
                 if (
                     isinstance(
@@ -340,6 +344,19 @@ class FallbackJsonScorer:
                     continue
                 raise
         raise QuotaExhaustedError(str(last_exc or "All fallback models exhausted"))
+
+
+def _constrain_paths(decision: DecisionResult, candidate_paths: Sequence[str]) -> DecisionResult:
+    """Drop paths outside the candidate list and backfill code paths when none survive."""
+    allowed = set(candidate_paths)
+    code = [p for p in decision.core_code_paths if p in allowed][:3]
+    prompts = [p for p in decision.core_prompt_paths if p in allowed][:2]
+    specs = [p for p in decision.core_spec_paths if p in allowed][:2]
+    if not (code or prompts or specs):
+        code = [p for p in candidate_paths if p.lower().endswith(CODE_EXTENSIONS)][:3]
+    return decision.model_copy(
+        update={"core_code_paths": code, "core_prompt_paths": prompts, "core_spec_paths": specs}
+    )
 
 
 def _parse_decisions_response(

@@ -628,3 +628,45 @@ async def test_heal_provisional_uses_resummarize_for_decision1_parts(tmp_path: P
     assert stats.upgraded == 2
     assert resummarized_calls == ["o/dec1-sum-fail"]
     assert analyzed_calls == ["o/lite-prov"]
+
+
+async def test_heal_resummarizes_non_provisional_summaries_without_markers(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "malformed.db")
+    db.initialize()
+    scores = RubricScores(
+        quality=4.0, performance=4.0, trend=4.0, compatibility=4.0,
+        maintenance=4.0, lightness=4.0, future_value=4.0,
+        total_score=4.0, confidence=0.9,
+    )
+
+    def _part(repo_id: str, problem: str) -> PartRecord:
+        return PartRecord(
+            repo_id=repo_id,
+            url=f"https://github.com/{repo_id}",
+            status="ANALYZED",
+            analyzed_by="gemini-decision-1",
+            is_provisional=False,
+            problem_solved=problem,
+            static_metrics=StaticMetrics(stars=5000, main_language="Python"),
+            scores=scores,
+        )
+
+    db.upsert_part(_part("o/bad", "Start here\nHardware\nModels"))
+    db.upsert_part(_part("o/good", "[언제 쓰나] 정상\n[적용 방식] x\n[기대 결과] y"))
+    db.upsert_part(_part("o/unsummarized", ""))
+
+    calls: list[str] = []
+
+    class _Stub:
+        async def resummarize(self, repo_id: str) -> PartRecord:
+            calls.append(repo_id)
+            existing = db.get_part(repo_id)
+            assert existing is not None
+            updated = existing.model_copy(update={"problem_solved": "[언제 쓰나] 복구"})
+            db.upsert_part(updated)
+            return updated
+
+    worker = SelfHealingWorker(db=db, pipeline=_Stub())  # type: ignore[arg-type]
+    stats = await worker.heal_provisional_parts(limit=10)
+    assert calls == ["o/bad"]
+    assert (stats.checked, stats.upgraded, stats.still_provisional) == (1, 1, 0)
