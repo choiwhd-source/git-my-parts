@@ -154,7 +154,7 @@
 
 ### Phase 4 (Post-MVP 확장): Oracle VPS 원격 MCP · 경량 Web 관리 콘솔 · 무인 배포
 *   **원격 MCP 서버:** Oracle Cloud Always Free VPS에서 `gmp-mcp`를 `Streamable HTTP / SSE` + Bearer 토큰 인증(`GMP_MCP_BEARER_TOKEN`) 또는 Tailscale/SSH 터널 바인딩으로 상시 구동하여 다중 PC IDE에서 원격 접속.
-*   **경량 Web 관리 콘솔 (`src/git_my_parts/web/`):** `FastAPI + Jinja2/HTMX` 기반 인증 보호 웹 UI 구축 — 카탈로그 검색·필터(`ANALYZED`/`PENDING`/`SKIPPED`/`needs_review`), 개별 부품 정보(분류·요약·키워드·`core_*_paths`·중복 대표) 수정 및 상태 승격/제외, `system_config`(`min_stars` 등)·`dynamic_keywords` 편집, 수동 URL 즉시 분석 및 `missed_viral_logs` 오답노트 열람.
+*   **경량 Web 관리 콘솔 (`src/git_my_parts/web/`):** `FastAPI + Jinja2/HTMX` 기반 인증 보호 웹 UI 구축 — 카탈로그 검색·필터(`ANALYZED`/`PENDING`/`SKIPPED`/`needs_review`), 개별 부품 정보(분류·요약·키워드·`core_*_paths`·중복 대표) 수정 및 상태 승격/제외, `system_config`(`min_stars` 등)·`dynamic_keywords`(수집 키워드) 및 `blocked_keywords`(AI 호출 전 0토큰 수집 제외 키워드, `01` 3절 참조) 편집, 수동 URL 즉시 분석 및 `missed_viral_logs` 오답노트 열람.
 *   **크롬 확장 원클릭 수집 연동 (`POST /api/manual` + Manifest V3):** GitHub 페이지 URL 복사/붙여넣기 없이 브라우저 확장 아이콘 클릭(또는 단축키)만으로 현재 탭 저장소를 Bearer 토큰 인증으로 즉시 수동 인입(`service.add_manual_repo`)하고 JSON 응답으로 신규·중복·분석 상태를 표시.
 *   **Oracle VPS 무인 운영 (`deploy/`):** `systemd` 서비스(`gmp-mcp.service`, `gmp-web.service`, `MemoryMax=600M`) 및 `systemd timer`(`gmp-crawl.timer`로 `gmp crawl` → `gmp heal` 주기 실행) 구성.
 *   **월간 자가 진화 & 알림:** 월간 Self-Audit 4대 지표 SQL 집계 및 `Gemini Flash` 보강 제안 리포트 생성(웹 콘솔 반영 및 선택적 Telegram 알림).
