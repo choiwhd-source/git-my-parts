@@ -815,6 +815,7 @@ class PartRecord(_FrozenModel):
     analyzed_by: str = ""
     is_provisional: bool = False
     needs_review: bool = False
+    is_favorite: bool = False
     skill_audit: dict[str, Any] | None = None
     retry_count: int = Field(default=0, ge=0)
     next_retry_at: str | None = None

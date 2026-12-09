@@ -112,6 +112,8 @@ class CatalogDB:
                 conn.execute(
                     "ALTER TABLE parts_catalog ADD COLUMN adoption_status TEXT DEFAULT NULL"
                 )
+            if "is_favorite" not in cols:
+                conn.execute("ALTER TABLE parts_catalog ADD COLUMN is_favorite INTEGER DEFAULT 0")
             if "skill_audit_json" not in cols:
                 conn.execute(
                     "ALTER TABLE parts_catalog ADD COLUMN skill_audit_json TEXT DEFAULT ''"
@@ -410,6 +412,7 @@ class CatalogDB:
                     (r["adoption_status"] for r in rows if r["adoption_status"] is not None),
                     None,
                 )
+                is_favorite = int(any(r["is_favorite"] for r in rows))
                 manual_summarized_at = next(
                     (
                         r["manual_summarized_at"]
@@ -424,6 +427,7 @@ class CatalogDB:
                     SET use_count = ?,
                         user_rating = COALESCE(user_rating, ?),
                         adoption_status = COALESCE(adoption_status, ?),
+                        is_favorite = ?,
                         manual_summarized_at = COALESCE(manual_summarized_at, ?),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE repo_id = ?
@@ -432,6 +436,7 @@ class CatalogDB:
                         total_uses,
                         user_rating,
                         adoption_status,
+                        is_favorite,
                         manual_summarized_at,
                         survivor_id,
                     ),
@@ -681,6 +686,7 @@ class CatalogDB:
         status: str | None = None,
         component_type: str | None = None,
         needs_review: bool | None = None,
+        favorite: bool | None = None,
         min_stars: int = 0,
         query: str | None = None,
         include_excluded: bool = True,
@@ -713,6 +719,9 @@ class CatalogDB:
         if needs_review is not None:
             clauses.append("needs_review = ?")
             params.append(int(needs_review))
+        if favorite is not None:
+            clauses.append("is_favorite = ?")
+            params.append(int(favorite))
         if min_stars > 0:
             clauses.append("stars >= ?")
             params.append(min_stars)
@@ -759,6 +768,7 @@ class CatalogDB:
         status: str | None = None,
         component_type: str | None = None,
         needs_review: bool | None = None,
+        favorite: bool | None = None,
         min_stars: int = 0,
         query: str | None = None,
         include_excluded: bool = True,
@@ -771,6 +781,7 @@ class CatalogDB:
             status=status,
             component_type=component_type,
             needs_review=needs_review,
+            favorite=favorite,
             min_stars=min_stars,
             query=query,
             include_excluded=include_excluded,
@@ -788,6 +799,7 @@ class CatalogDB:
         status: str | None = None,
         component_type: str | None = None,
         needs_review: bool | None = None,
+        favorite: bool | None = None,
         min_stars: int = 0,
         query: str | None = None,
         limit: int = 100,
@@ -803,6 +815,7 @@ class CatalogDB:
             status=status,
             component_type=component_type,
             needs_review=needs_review,
+            favorite=favorite,
             min_stars=min_stars,
             query=query,
             include_excluded=include_excluded,
@@ -848,6 +861,15 @@ class CatalogDB:
                 if brand:
                     counts[brand] = counts.get(brand, 0) + int(row["cnt"])
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def set_favorite(self, repo_id: str, value: bool) -> bool:
+        """Set the favorite flag; return False when the repo is not in the catalog."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE parts_catalog SET is_favorite = ? WHERE repo_id = ?",
+                (int(value), repo_id),
+            )
+            return cur.rowcount > 0
 
     def delete_part(self, repo_id: str) -> bool:
         """Delete a part from parts_catalog, parts_fts, and clear child references."""
@@ -1414,6 +1436,7 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
         analyzed_by=row["analyzed_by"],
         is_provisional=bool(row["is_provisional"]),
         needs_review=bool(row["needs_review"]),
+        is_favorite=bool(row["is_favorite"]),
         skill_audit=(
             json.loads(row["skill_audit_json"])
             if "skill_audit_json" in row.keys() and row["skill_audit_json"]

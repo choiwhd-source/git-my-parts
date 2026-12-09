@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     adoption_status TEXT DEFAULT NULL CHECK(
         adoption_status IS NULL OR adoption_status IN ('TRIED', 'ADOPTED', 'DROPPED')
     ),                                         -- 실사용 채택 상태
+    is_favorite INTEGER DEFAULT 0,             -- 즐겨찾기 (0/1). 사용자 토글 전용이며 upsert_part 재분석 경로는 값을 덮어쓰지 않는다
     analyzed_by TEXT DEFAULT '',               -- 'gemini-decision-1' | 'gemini-flash-lite' | 'gemini-flash'
     is_provisional INTEGER DEFAULT 0,          -- 폴백 모델로 임시 채점된 경우 1 (Self-Healing 대상)
     needs_review INTEGER DEFAULT 0,            -- confidence < 0.65 인 경우 1
@@ -206,6 +207,7 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
 );
 ```
 
+- **즐겨찾기(`is_favorite`):** 후기 입력 비용이 커서 실사용 리뷰가 거의 쌓이지 않으므로, 한 번의 클릭으로 부품을 표시하는 0/1 컬럼을 둔다. `CatalogDB.set_favorite(repo_id, value)`만 값을 바꾸며(멱등, 없는 레포는 `False` 반환), `upsert_part`의 `ON CONFLICT` 갱신 목록에서는 제외하여 재분석·재수집이 값을 지우지 않는다. 기존 DB는 `initialize()`의 `ALTER TABLE ... ADD COLUMN`으로 이관하고, 중복 레포 병합 시에는 하나라도 즐겨찾기면 생존 레코드에 승계한다. `list_parts`/`count_parts`는 `favorite=True` 필터를 제공한다.
 - **0토큰 `org_tier` 빅테크·공식 기관 분류 및 대시보드 필터:** `repo_id`의 `owner`를 정적 화이트리스트(`ENTERPRISE_OFFICIAL`, `VERIFIED_TEAM`, `COMMUNITY`)로 0토큰 분류하고, `CatalogDB.list_parts(org_tier=...)` 및 웹 대시보드에서 공식/검증 기관 필터와 배지를 제공한다. 화이트리스트에 없는 공식 조직(예: `google-antigravity`, `google-research`, `googlechrome`, `android`, `flutter`, `strands-agents`, `ai-dynamo`, `vercel-labs`, `tencent`, `volcengine`, `paddlepaddle`, `modelscope`, `ibm`, `jetbrains`, `mozilla`)은 `COMMUNITY`로 오분류되므로 `ENTERPRISE_OFFICIAL`에 브랜드와 함께 등록하고, 개명된 검증 조직(`openhands`)은 `VERIFIED_TEAM`에 등록한다. 신규 owner는 조직 계정의 이름·블로그 도메인이 브랜드와 일치하는지 사람이 확인한 뒤에만 추가한다.
 - **오답노트(`missed_viral_logs`) 자동 해소 규격:** `RECENT_VIRAL_TIMING`(`auto:normal_timing`) 및 `STAR_VELOCITY_SHORTFALL`(`auto:star_gate_by_design`)은 기록 시 즉시 `status = 'RESOLVED'`로 저장해 비조치 노이즈를 차단하며, `CatalogDB.add_keyword()`로 새 수집 키워드 추가 시 일치하는 토픽을 가진 `OPEN` `KEYWORD_BLIND_SPOT` 행을 자동 `RESOLVED`(`keyword_added:<kw>`)로 전환한다.
 

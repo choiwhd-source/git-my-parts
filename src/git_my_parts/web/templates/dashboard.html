@@ -73,6 +73,7 @@
     </select>
     <input name="min_stars" type="number" value="{{ min_stars }}" placeholder="Min ★" style="width:100px;" />
     <label style="font-size:0.85rem;"><input type="checkbox" name="needs_review" value="1" {% if needs_review %}checked{% endif %} /> Review only</label>
+    <label style="font-size:0.85rem;"><input type="checkbox" name="favorite" value="1" onchange="this.form.submit()" {% if favorite %}checked{% endif %} /> Favorites only</label>
     <button type="submit">Filter</button>
     {% if has_active_filters %}
     <a href="{{ reset_url }}" class="badge" style="padding:7px 10px;font-size:0.82rem;">Reset</a>
@@ -161,6 +162,11 @@
           <span class="comp-type" style="font-size:0.8rem;color:var(--muted);">{{ p.component_type }}</span>
           {% if p.needs_review %}{% set rev = review_explanations.get(p.repo_id) %}<br/><span style="font-size:0.76rem;color:var(--review);">검토 필요 ({{ rev.short_label if rev else "확인 필요" }})</span>{% endif %}
           {% if p.user_rating %}<br/><span style="font-size:0.78rem;color:var(--ok);">내 평점: {{ "%.0f"|format(p.user_rating) }}★ ({{ p.adoption_status }})</span>{% endif %}
+          <form method="post" action="/parts/{{ p.repo_id }}/favorite" style="display:inline;margin-left:4px;">
+            <input type="hidden" name="value" value="{{ 0 if p.is_favorite else 1 }}" />
+            <input type="hidden" name="next_url" value="{{ '/?' ~ request.url.query if request.url.query else '/' }}" />
+            <button type="submit" class="secondary" title="{{ 'Remove favorite' if p.is_favorite else 'Add favorite' }}" style="padding:1px 7px;font-size:0.85rem;{% if p.is_favorite %}color:#fbbf24;{% endif %}">{{ '★' if p.is_favorite else '☆' }}</button>
+          </form>
         </td>
         <td data-label="Stars">{{ p.static_metrics.stars }}</td>
         <td data-cell="score" data-label="점수"><strong>{{ "%.2f"|format(p.scores.total_score) }}</strong></td>

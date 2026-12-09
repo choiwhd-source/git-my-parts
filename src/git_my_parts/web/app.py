@@ -419,6 +419,7 @@ def create_web_app(
         component_type: str = "",
         min_stars: int = 0,
         needs_review: str = "",
+        favorite: str = "",
         source: str = "",
         org_tier: str = "",
         org_brand: str = "",
@@ -441,6 +442,7 @@ def create_web_app(
             status=status or None,
             component_type=component_type or None,
             needs_review=True if needs_review == "1" else None,
+            favorite=True if favorite == "1" else None,
             min_stars=min_stars,
             query=q or None,
             include_excluded=(status == "EXCLUDED"),
@@ -456,6 +458,7 @@ def create_web_app(
             status=status or None,
             component_type=component_type or None,
             needs_review=True if needs_review == "1" else None,
+            favorite=True if favorite == "1" else None,
             min_stars=min_stars,
             query=q or None,
             limit=per_page_int,
@@ -504,6 +507,8 @@ def create_web_app(
                 params["min_stars"] = min_stars
             if needs_review == "1":
                 params["needs_review"] = "1"
+            if favorite == "1":
+                params["favorite"] = "1"
             if source:
                 params["source"] = source
             if valid_org_tier:
@@ -658,6 +663,7 @@ def create_web_app(
                 "component_type": component_type,
                 "min_stars": min_stars,
                 "needs_review": needs_review == "1",
+                "favorite": favorite == "1",
                 "source": source,
                 "org_tier": valid_org_tier,
                 "org_brand": valid_org_brand,
@@ -1232,6 +1238,20 @@ def create_web_app(
         )
         db.upsert_part(excluded)
         return RedirectResponse(url=f"/parts/{repo_id}?notice=excluded", status_code=303)
+
+    @app.post("/parts/{repo_id:path}/favorite")
+    async def part_favorite(
+        repo_id: str, value: str = Form("1"), next_url: str = Form("")
+    ) -> Response:
+        if not db.set_favorite(repo_id, value == "1"):
+            raise HTTPException(status_code=404, detail="Part not found")
+        clean_next = next_url.strip()
+        target = (
+            clean_next
+            if clean_next.startswith("/") and not clean_next.startswith("//")
+            else f"/parts/{repo_id}"
+        )
+        return RedirectResponse(url=target, status_code=303)
 
     @app.post("/parts/{repo_id:path}/review-done")
     async def part_review_done(repo_id: str, next_url: str = Form("")) -> Response:

@@ -106,7 +106,12 @@
 
 <div class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-    <h2 style="margin:0;word-break:break-word;">{{ part.repo_id }}</h2>
+    <h2 style="margin:0;word-break:break-word;">{{ part.repo_id }}
+      <form method="post" action="/parts/{{ part.repo_id }}/favorite" style="display:inline;">
+        <input type="hidden" name="value" value="{{ 0 if part.is_favorite else 1 }}" />
+        <button type="submit" class="secondary" title="{{ 'Remove favorite' if part.is_favorite else 'Add favorite' }}" style="padding:1px 8px;font-size:1rem;{% if part.is_favorite %}color:#fbbf24;{% endif %}">{{ '★' if part.is_favorite else '☆' }}</button>
+      </form>
+    </h2>
     <a href="{{ part.url }}" target="_blank">GitHub 열기 ↗</a>
   </div>
   <p style="color:var(--muted);font-size:0.9rem;">
