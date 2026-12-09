@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS blocked_keywords (
 );
 ```
 
-- **0토큰 `org_tier` 빅테크·공식 기관 분류 및 대시보드 필터:** `repo_id`의 `owner`를 정적 화이트리스트(`ENTERPRISE_OFFICIAL`, `VERIFIED_TEAM`, `COMMUNITY`)로 0토큰 분류하고, `CatalogDB.list_parts(org_tier=...)` 및 웹 대시보드에서 공식/검증 기관 필터와 배지를 제공한다.
+- **0토큰 `org_tier` 빅테크·공식 기관 분류 및 대시보드 필터:** `repo_id`의 `owner`를 정적 화이트리스트(`ENTERPRISE_OFFICIAL`, `VERIFIED_TEAM`, `COMMUNITY`)로 0토큰 분류하고, `CatalogDB.list_parts(org_tier=...)` 및 웹 대시보드에서 공식/검증 기관 필터와 배지를 제공한다. 화이트리스트에 없는 공식 조직(예: `google-antigravity`, `google-research`, `googlechrome`, `android`, `flutter`, `strands-agents`, `ai-dynamo`, `vercel-labs`, `tencent`, `volcengine`, `paddlepaddle`, `modelscope`, `ibm`, `jetbrains`, `mozilla`)은 `COMMUNITY`로 오분류되므로 `ENTERPRISE_OFFICIAL`에 브랜드와 함께 등록하고, 개명된 검증 조직(`openhands`)은 `VERIFIED_TEAM`에 등록한다. 신규 owner는 조직 계정의 이름·블로그 도메인이 브랜드와 일치하는지 사람이 확인한 뒤에만 추가한다.
 - **오답노트(`missed_viral_logs`) 자동 해소 규격:** `RECENT_VIRAL_TIMING`(`auto:normal_timing`) 및 `STAR_VELOCITY_SHORTFALL`(`auto:star_gate_by_design`)은 기록 시 즉시 `status = 'RESOLVED'`로 저장해 비조치 노이즈를 차단하며, `CatalogDB.add_keyword()`로 새 수집 키워드 추가 시 일치하는 토픽을 가진 `OPEN` `KEYWORD_BLIND_SPOT` 행을 자동 `RESOLVED`(`keyword_added:<kw>`)로 전환한다.
 
 - **기본 `system_config` 시드 키:**

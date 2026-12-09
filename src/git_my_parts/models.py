@@ -33,6 +33,13 @@ OFFICIAL_ENTERPRISE_ORGS: dict[str, str] = {
     "chromedevtools": "Google",
     "firebase": "Google",
     "tensorflow": "Google",
+    "google-antigravity": "Google",
+    "google-research": "Google",
+    "googleanalytics": "Google",
+    "googlechrome": "Google",
+    "googleworkspace": "Google",
+    "android": "Google",
+    "flutter": "Google",
     "anthropics": "Anthropic",
     "modelcontextprotocol": "Anthropic/MCP",
     "openai": "OpenAI",
@@ -61,6 +68,16 @@ OFFICIAL_ENTERPRISE_ORGS: dict[str, str] = {
     "unity-technologies": "Unity",
     "epicgames": "EpicGames",
     "godotengine": "Godot",
+    "strands-agents": "AWS",
+    "ai-dynamo": "NVIDIA",
+    "vercel-labs": "Vercel",
+    "tencent": "Tencent",
+    "volcengine": "ByteDance",
+    "paddlepaddle": "Baidu",
+    "modelscope": "Alibaba",
+    "ibm": "IBM",
+    "jetbrains": "JetBrains",
+    "mozilla": "Mozilla",
 }
 
 VERIFIED_TEAM_ORGS: dict[str, str] = {
@@ -119,6 +136,7 @@ VERIFIED_TEAM_ORGS: dict[str, str] = {
     "continuedev": "Continue",
     "all-hands-ai": "OpenHands",
     "getcursor": "Cursor",
+    "openhands": "OpenHands",
 }
 
 
