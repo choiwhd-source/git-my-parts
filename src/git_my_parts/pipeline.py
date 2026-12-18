@@ -394,6 +394,12 @@ class RepoPipeline:
                         *outcome.core_prompt_paths,
                         *outcome.core_spec_paths,
                     ],
+                    main_language=pre.static_metrics.main_language,
+                    dependency_summary=pre.static_metrics.dependency_summary,
+                    core_code_paths=outcome.core_code_paths,
+                    core_prompt_paths=outcome.core_prompt_paths,
+                    core_spec_paths=outcome.core_spec_paths,
+                    skill_md_excerpt=str(bundle.get("skill_md_text") or "")[:2500],
                 )
                 t_summary = time.perf_counter() - t0
                 one_line_pitch = summary.one_line_pitch
@@ -489,6 +495,14 @@ class RepoPipeline:
             readme_text=bundle["readme_text"],
             tree_entries=bundle["entries"],
             source_track="manual",
+            manifest_name=bundle["manifest_name"],
+            manifest_content=bundle["manifest_content"],
+            extra_manifests=bundle.get("extra_manifests") or (),
+            main_language=str(
+                meta.get("language") or existing.static_metrics.main_language or "Unknown"
+            ),
+            description=str(meta.get("description") or ""),
+            topics=[str(t) for t in meta.get("topics", [])],
         )
         summary = await self.summarizer.generate(
             repo_id=repo_id,
@@ -502,6 +516,15 @@ class RepoPipeline:
                 *existing.core_prompt_paths,
                 *existing.core_spec_paths,
             ],
+            main_language=pre.static_metrics.main_language,
+            dependency_summary=(
+                pre.static_metrics.dependency_summary
+                or existing.static_metrics.dependency_summary
+            ),
+            core_code_paths=existing.core_code_paths,
+            core_prompt_paths=existing.core_prompt_paths,
+            core_spec_paths=existing.core_spec_paths,
+            skill_md_excerpt=str(bundle.get("skill_md_text") or "")[:2500],
         )
         preserve_existing_summary = summary.is_provisional and bool(existing.one_line_pitch.strip())
 

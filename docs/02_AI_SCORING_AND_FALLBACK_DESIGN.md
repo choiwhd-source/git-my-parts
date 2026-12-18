@@ -75,10 +75,16 @@
 - **왜 모든 통과 레포에 Flash-Lite 요약을 생성하는가? (검색 Recall 보장):**
   - 원본 GitHub `description`과 README 첫 문단은 95%가 영어이며 추상적인 홍보 문구인 경우가 많다. 이를 그대로 임베딩하면 사용자가 IDE에서 한국어 자연어(예: *"기획서 PRD 쪼개주는 워크플로우"*, *"GPU 없는 PDF 표 파서"*)로 검색할 때 의미 유사도와 키워드 매칭이 크게 떨어진다.
   - 따라서 통과한 모든 알짜 부품에 대해 `Gemini Flash-Lite`를 호출하여 **한국어 핵심 설명과 한/영 기술 키워드가 모두 포함된 구조화 요약**을 생성한다.
-- **출력 포맷 (JSON, `response_schema` 강제, 최대 1,024토큰):**
-  - `one_line_pitch` (`STRING`): 핵심 영문 기술명을 괄호 등으로 자연스럽게 병기한 한국어 한 줄 정의 (`+` 기호 구분자 금지)
-  - `problem_solved` (`STRING`): `[언제 쓰나]`, `[적용 방식]`, `[기대 결과]` 3줄을 `\n`으로 결합한 단일 문자열 (`normalize_problem_solved()`로 리스트/문자열 표현 방어). **출력 검증:** 정규화 결과에 세 마커가 모두 없으면 `ValueError`로 취급해 다음 모델로 폴백하고, 전 모델이 실패하면 0토큰 폴백 요약(`is_provisional = True`)으로 강등한다(README 메뉴 단어를 그대로 베낀 요약이 정상값으로 저장되는 것을 차단).
-  - `key_features` (`ARRAY<STRING>`): 특정 도메인 예시 복붙(Few-shot Anchoring)을 방지하기 위해 예시 키워드 없이 실제 README·기능에서 추출한 한/영 키워드 6~8개
+- **출력 포맷 (JSON, `response_schema` 강제, 최대 2,048토큰 — 방식 A 5섹션 실무 브리핑형):**
+  - `one_line_pitch` (`STRING`): 추상적 마케팅어나 `+` 구분자 없이 "무엇을 어떻게 해주는지" 직관적으로 정의한 한국어 한 줄 정의 (**한글 포함 필수**, `+` 구분자 포함 시 폴백)
+  - `core_mechanism` (`STRING`): 설치 절차가 아니라 입력 → 내부 처리 → 출력 메커니즘(컬렉션 레포면 포함된 핵심 모듈과 연동 구조)을 설명하는 1~2문장
+  - `key_highlights` (`ARRAY<STRING>`): 해당 레포만의 차별 기능이나 포함 모듈을 정리한 구체적 불릿 3~4개
+  - `when_to_use` (`STRING`): 구체적인 실무 적용 상황 1~2문장
+  - `quick_start` (`STRING`): 단순 `git clone`만이 아니라 실제 README 기준 설치·실행 명령어, MCP 등록 커맨드, 또는 복사할 핵심 서브디렉토리/파일 경로를 백틱과 함께 명시
+  - `prerequisites` (`STRING`): 필요한 API 키, 런타임(Docker/Node/Python), 대상 IDE/엔진 등 (없으면 빈 문자열)
+  - `search_keywords` (`ARRAY<STRING>`): 특정 도메인 예시 복붙(Few-shot Anchoring)을 방지하기 위해 실제 README·기능에서 추출한 한/영 검색 키워드 6~8개 (DB `key_features`로 저장해 FTS5·임베딩 호환 유지)
+  - **조립 및 검증:** `format_briefing_problem_solved()`가 `[핵심 동작]`, `[주요 특징]`, `[언제 쓰나]`, `[빠른 활용법]` 필수 4마커(및 비어있지 않을 때 선택 `[전제조건]` 1마커)를 `\n`으로 결합해 `problem_solved` 단일 문자열로 저장한다. `one_line_pitch` 한글 누락/` + ` 포함 또는 필수 4마커 중 하나라도 누락(`all` 검증) 시 `ValueError`로 다음 모델로 폴백하고, 전 모델 실패 시 0토큰 폴백 요약(`is_provisional = True`)으로 강등한다.
+- **입력 컨텍스트 보강:** 섹션 우선 절단된 README(`diet_readme`: `9,000자` 초과 시 도입부 `3,500자` + `Features`/`Quick Start`/`Installation`/`Usage`/`Examples`/`Architecture`/`Skills`/`MCP` 섹션 우선 보존)와 함께 GitHub `description`, `topics`, `main_language`, `dependency_summary`, 역할별 `core_*_paths`, `SKILL.md` 발췌(최대 2,500자), `component_type`별 맞춤 지시를 전달한다.
 - **429 비상 폴백 (Zero-Token Fallback):** 만약 대량 초기 시드 적재 등으로 인해 당일 `Flash-Lite` 할당량까지 모두 소진된 경우에만, Python이 `GitHub description + topics + 정제된 README 첫 번째 본문 문단(300자)`을 결합해 임시 요약(`is_provisional = True`)으로 저장하고 익일 Self-Healing 시점에 한국어 요약으로 업그레이드한다.
 - **비정상 JSON 방어 & 전체 요약 시간 예산 상한:** `parse_json_object()` 공용 헬퍼로 빈 응답, 마크다운 코드펜스(```` ```json ````), 1원소 JSON 배열(`[ {...} ]`)을 안전하게 언래핑·검증하고 파싱/타입 오류 시 다음 모델로 폴백한다. 또한 모델별 `20.0s` 타임아웃과 별도로 **전체 요약 시간 예산 상한(`SUMMARY_TOTAL_TIMEOUT_SECONDS = 35.0`)**을 적용해 다중 모델 누적 지연(`> 80s`)을 차단하며, 잔여 예산 `<= 1.0s` 시 즉시 0토큰 폴백 요약으로 강등한다.
 
@@ -100,7 +106,7 @@
 - **P0 예약제:** 일일 `Decision 1` 가용 호출량의 **20%는 P0(수동 URL 입력)** 전용으로 남겨두고, P1/P2 배치 작업은 80% 도달 시 익일로 이월.
 - **유형별 임계치 및 고스타 경계선 승격:** `Prompt_Skill`과 `Planning_Spec_Workflow`는 `threshold = 0.60`을 적용하고, Stage 3a 입력에 GitHub `description`·`topics`를 포함한다. 또한 `threshold - 0.10 <= is_valuable_prob < threshold` 경계 구간이더라도 `stars >= 10,000` 및 `total_score >= 3.8`을 충족하는 고검증 레포는 `SKIPPED` 대신 `ANALYZED` + `needs_review = True`로 승격한다.
 - **신뢰도 폴백:** `Decision 1`의 `confidence < 0.65`인 애매한 레포는 `needs_review = True` 플래그를 달아 추후 검토 대상으로 분리.
-- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다. 대상은 `is_provisional = True` 레코드에 더해, **정상 상태이지만 `problem_solved`가 비어 있지 않고 세 섹션 마커가 모두 없는 레코드**(과거 검증 없이 저장된 깨진 요약)를 포함하며, 요약이 마커를 갖출 때만 업그레이드로 집계한다. 요약 비대상(`problem_solved = ''`) 레코드는 제외한다.
+- **자가 복구 (Self-Healing):** 주말 등 신규 트렌드 레포가 적어 `Decision 1` 일일 할당량이 남는 날, `is_provisional = True`인 레포들을 자동 조회해 `Decision 1`으로 재채점하여 정밀 가중 점수로 업그레이드한다. GitHub API `403/429` 한도 초과(`GitHubRateLimitError`) 시 `process_pending_queue`는 `retry_count`를 소모하지 않고 즉시 조기 중단하며, `heal_provisional_parts`는 단건 오류를 격리해 배치 전체가 중단되지 않도록 보호한다. 대상은 `is_provisional = True` 레코드에 더해, **정상 상태이지만 `problem_solved`가 비어 있지 않고 필수 4개 섹션 마커(`[핵심 동작]`, `[주요 특징]`, `[언제 쓰나]`, `[빠른 활용법]`) 중 하나라도 누락된 레코드**(구 3줄 포맷 및 깨진 요약 포함)를 포함하며, 요약이 필수 4개 마커를 모두 갖출 때만 업그레이드로 집계한다. 요약 비대상(`problem_solved = ''`) 레코드는 제외한다.
 - **설정 주도형 채점 정책 (`ScoringPolicy` + `SYSTEM_CONFIG_SPECS`):** 팩트 채점 수치(`score.trend.star_log_slope=0.72`, `score.trend.star_weight=0.60`, `score.quality.non_code_single_template_bonus=1.20`, `score.lightness.non_code_manifest_penalty=0.50`, `score.maintenance.no_release_activity_base=4.00`)와 검토 기준(`review.*`)을 `system_config`로 외부화하여 코드 수정 없이 `/settings`에서 튜닝할 수 있다. 또한 `pyproject.toml`의 `dynamic = ["dependencies"]`·`[tool.poetry.dependencies]`·`requirements/`·`setup.py`를 감지해 대형 Python 프레임워크가 `0 packages` 만점으로 오판되는 문제를 차단한다. 이미 `ANALYZED` 상태인 레포는 `uv run gmp heal --rescore-facts`(DB 기준 즉시 0토큰 재계산) 또는 `--rescore-facts --refresh-github`(GitHub 메타데이터·트리·manifest만 경량 재조회 후 0 LLM 토큰으로 유지보수·트렌드·가벼움 일괄 재계산)로 기존 정성 점수와 요약을 보존한 채 최신 정책을 반영할 수 있다.
 
 ---

@@ -29,6 +29,24 @@ EXTRA_MANIFEST_SKIP_TOKENS: tuple[str, ...] = (
 )
 MIN_DIET_README_CHARS = 200
 MAX_DIET_README_CHARS = 9000
+README_INTRO_RESERVE_CHARS = 3500
+PRIORITY_README_HEADINGS: tuple[str, ...] = (
+    "features",
+    "what",
+    "why",
+    "architecture",
+    "how it works",
+    "quick start",
+    "quickstart",
+    "getting started",
+    "installation",
+    "install",
+    "usage",
+    "examples",
+    "skills",
+    "tools",
+    "mcp",
+)
 AWESOME_EXTERNAL_DENSITY_THRESHOLD = 0.60
 TARGET_LANG_MIN_RATIO = 0.70
 FOREIGN_CHAR_MIN_DESC = 10
@@ -441,9 +459,31 @@ def diet_readme(readme_text: str, max_chars: int = MAX_DIET_README_CHARS) -> str
 
     result = "\n\n".join(kept_sections)
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
-    if len(result) > max_chars:
-        result = result[:max_chars].rstrip()
-    return result
+    if len(result) <= max_chars:
+        return result
+
+    intro_cap = min(README_INTRO_RESERVE_CHARS, max_chars // 2)
+    intro = result[:intro_cap].rstrip()
+    picked_sections: list[str] = []
+    remaining = max_chars - len(intro) - 2
+
+    for sec in re.split(r"(?m)(?=^#{1,3}\s+)", result):
+        sec_stripped = sec.strip()
+        if not sec_stripped or sec_stripped in intro:
+            continue
+        first_line = sec_stripped.splitlines()[0].lower()
+        if any(kw in first_line for kw in PRIORITY_README_HEADINGS):
+            if remaining <= 150:
+                break
+            chunk = sec_stripped[:remaining].rstrip()
+            picked_sections.append(chunk)
+            remaining -= len(chunk) + 2
+
+    if not picked_sections:
+        return result[:max_chars].rstrip()
+
+    combined = f"{intro}\n\n" + "\n\n".join(picked_sections)
+    return combined[:max_chars].rstrip()
 
 
 def _is_cjk_duplicate_block(block: str) -> bool:

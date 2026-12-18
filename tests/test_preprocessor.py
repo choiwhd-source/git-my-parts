@@ -340,6 +340,22 @@ def test_diet_readme_keeps_data_table_with_long_text() -> None:
     assert "Measured throughput" in diet_readme(readme)
 
 
+def test_diet_readme_prioritizes_features_and_quickstart_over_middle_prose() -> None:
+    intro = "# MyTool\n\n" + ("Intro overview text. " * 220)
+    middle = "\n\n## Background Essay\n\n" + ("Long narrative filler. " * 350)
+    features = "\n\n## Features\n\n- Fast AST parsing\n- Zero external daemon\n"
+    quickstart = "\n\n## Quick Start\n\n`uv tool install mytool`\n"
+    readme = intro + middle + features + quickstart
+
+    cleaned = diet_readme(readme, max_chars=9000)
+    assert len(cleaned) <= 9000
+    assert "Intro overview text." in cleaned
+    assert "## Features" in cleaned
+    assert "Fast AST parsing" in cleaned
+    assert "## Quick Start" in cleaned
+    assert "uv tool install mytool" in cleaned
+
+
 def test_compress_file_tree_reserves_slots_for_code_and_interleaves() -> None:
     entries = [TreeEntry(path=f"docs/research/note_{i:03d}.md", size=9000 - i) for i in range(400)]
     entries += [TreeEntry(path=f"crates/core/src/mod_{i:03d}.rs", size=50 + i) for i in range(300)]

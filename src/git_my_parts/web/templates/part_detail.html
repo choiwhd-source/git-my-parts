@@ -125,6 +125,42 @@
     {% endif %}
   </p>
 
+  {% if part.one_line_pitch or part.problem_solved %}
+  <div class="briefing-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+      <strong style="font-size:0.86rem;color:var(--accent);">실무 요약 브리핑 (방식 A)</strong>
+      {% if briefing and not briefing.is_briefing and part.problem_solved %}
+      <span class="src-tag auto" style="margin-left:0;">구 요약 포맷</span>
+      {% endif %}
+    </div>
+    {% if part.one_line_pitch %}
+    <div class="briefing-pitch">{{ part.one_line_pitch }}</div>
+    {% endif %}
+    {% if briefing and briefing.is_briefing %}
+      <div class="briefing-sec"><span class="briefing-label">핵심 동작</span><div>{{ briefing.core_mechanism | inline_code }}</div></div>
+      <div class="briefing-sec"><span class="briefing-label">주요 특징</span><ul>{% for item in briefing.key_highlights %}<li>{{ item | inline_code }}</li>{% endfor %}</ul></div>
+      <div class="briefing-sec"><span class="briefing-label">언제 쓰나</span><div>{{ briefing.when_to_use | inline_code }}</div></div>
+      <div class="briefing-sec"><span class="briefing-label">빠른 활용법</span><div class="briefing-cmd">{{ briefing.quick_start | inline_code }}</div></div>
+      {% if briefing.prerequisites %}
+      <div class="briefing-sec"><span class="briefing-label">전제조건</span><div>{{ briefing.prerequisites | inline_code }}</div></div>
+      {% endif %}
+    {% elif briefing and briefing.legacy_lines %}
+      <div class="briefing-sec">
+        {% for line in briefing.legacy_lines %}
+        <div style="margin-bottom:4px;">{{ line | inline_code }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% if part.key_features %}
+    <div class="kw-row">
+      {% for kw in part.key_features %}
+      <span class="kw-chip">{{ kw }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="table-wrap" style="margin-bottom:14px;">
   <table style="font-size:0.85rem;">
     <thead>
@@ -182,7 +218,10 @@
   </div>
   {% endif %}
 
-  <form method="post" action="/parts/{{ part.repo_id }}">
+  <details class="edit-accordion">
+    <summary>상태 · 분류 · 요약 · 핵심 경로 직접 편집</summary>
+    <div class="edit-accordion-body">
+      <form method="post" action="/parts/{{ part.repo_id }}">
     <div class="field">
       <label>상태 (status)</label>
       <select name="status">
@@ -214,7 +253,7 @@
     </div>
     <div class="field">
       <label>해결 문제 / 활용 시나리오 (problem_solved)</label>
-      <textarea name="problem_solved" rows="3">{{ part.problem_solved }}</textarea>
+      <textarea name="problem_solved" rows="10">{{ part.problem_solved }}</textarea>
     </div>
     <div class="field">
       <label>검색 키워드 (쉼표 구분)</label>
@@ -236,13 +275,15 @@
       <label>중복 군집 대표 repo_id (자기 자신이 대표면 비움)</label>
       <input name="primary_repo_id" value="{{ part.primary_repo_id or '' }}" />
     </div>
-    <div style="display:flex;gap:10px;">
-      <button type="submit">저장 (FTS5 동기화)</button>
-      <a href="/" class="badge" style="padding:8px 14px;">목록으로</a>
+        <div style="display:flex;gap:10px;">
+          <button type="submit">저장 (FTS5 동기화)</button>
+        </div>
+      </form>
     </div>
-  </form>
+  </details>
 
-  <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center;">
+    <a href="/" class="badge" style="padding:8px 14px;">목록으로</a>
     <form method="post" action="/parts/{{ part.repo_id }}/resummarize">
       <button type="submit" class="secondary">AI 요약 재생성</button>
     </form>
@@ -321,6 +362,17 @@
   </div>
 </div>
 <script>
+document.addEventListener("click", function (e) {
+  if (e.target && e.target.classList.contains("copy-mini")) {
+    var txt = e.target.getAttribute("data-copy") || "";
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(txt);
+      var orig = e.target.textContent;
+      e.target.textContent = "완료";
+      setTimeout(function () { e.target.textContent = orig; }, 900);
+    }
+  }
+});
 window.addEventListener("pageshow", function () {
   var form = document.getElementById("rescue-form");
   if (form) {

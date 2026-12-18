@@ -313,6 +313,7 @@ class _StubSummaryBackend:
         *,
         component_type: str = "",
         core_paths: tuple[str, ...] = (),
+        **_: object,
     ) -> PartSummary:
         if self.raise_quota:
             raise QuotaExhaustedError("flash-lite 429")
@@ -388,8 +389,12 @@ async def test_multi_model_flash_cascade_on_503_and_429_and_embedder_default() -
             class _Resp:
                 text = (
                     '{"one_line_pitch": "3.1-lite 폴백 요약", '
-                    '"problem_solved": "[언제 쓰나] 문제 해결", '
-                    '"key_features": ["MCP", "폴백"], '
+                    '"core_mechanism": "입력 요청을 처리해 응답을 생성합니다.", '
+                    '"key_highlights": ["MCP 서버 통합", "경량 실행"], '
+                    '"when_to_use": "MCP 연동이 필요할 때 사용합니다.", '
+                    '"quick_start": "`uvx my-mcp` 실행", '
+                    '"prerequisites": "Python 3.11+", '
+                    '"search_keywords": ["MCP", "폴백"], '
                     '"is_valuable_prob": 0.85, "is_standalone_component": true, '
                     '"has_mcp_support": true, "has_reusable_prompts": false, '
                     '"component_type": "MCP_Server", '
@@ -442,8 +447,12 @@ async def test_timeout_triggers_model_fallback_and_quota_detection() -> None:
             class _Resp:
                 text = (
                     '{"one_line_pitch": "타임아웃 폴백 요약", '
-                    '"problem_solved": "[언제 쓰나] 해결", '
-                    '"key_features": ["MCP"], '
+                    '"core_mechanism": "입력 데이터를 변환해 결과를 반환합니다.", '
+                    '"key_highlights": ["빠른 변환", "단일 바이너리"], '
+                    '"when_to_use": "자동화 파이프라인에 통합할 때 사용합니다.", '
+                    '"quick_start": "`pip install tool`", '
+                    '"prerequisites": "", '
+                    '"search_keywords": ["MCP"], '
                     '"is_valuable_prob": 0.85, "is_standalone_component": true, '
                     '"has_mcp_support": false, "has_reusable_prompts": false, '
                     '"component_type": "Code_Tool", '
@@ -492,8 +501,12 @@ async def test_summary_per_model_timeout_falls_back_and_recovers_zero_token() ->
             class _Resp:
                 text = (
                     '{"one_line_pitch": "빠른 폴백 요약", '
-                    '"problem_solved": "[언제 쓰나] 해결", '
-                    '"key_features": ["MCP"]}'
+                    '"core_mechanism": "입력을 받아 처리합니다.", '
+                    '"key_highlights": ["고속 처리"], '
+                    '"when_to_use": "빠른 응답이 필요할 때 씁니다.", '
+                    '"quick_start": "`npx run`", '
+                    '"prerequisites": "", '
+                    '"search_keywords": ["MCP"]}'
                 )
 
             return _Resp()
@@ -551,7 +564,12 @@ async def test_summarizer_and_fallback_scorer_handle_malformed_json_and_budget()
         "[]",  # empty JSON list
         (
             '```json\n[{"one_line_pitch": "리스트 언래핑 요약", '
-            '"problem_solved": "[언제 쓰나] 해결", "key_features": ["MCP"]}]\n```'
+            '"core_mechanism": "JSON 리스트를 정규화합니다.", '
+            '"key_highlights": ["안전한 파싱"], '
+            '"when_to_use": "응답 검증 시 사용합니다.", '
+            '"quick_start": "`uv run test`", '
+            '"prerequisites": "", '
+            '"search_keywords": ["MCP"]}]\n```'
         ),
     ]
 
@@ -661,8 +679,12 @@ def test_repo_pipeline_aligns_tier2_flash_lite_and_tier3_flash(tmp_path: Path) -
     assert "flash" in pipe.router.tier3.model_name
 
 
-async def test_summarizer_normalizes_list_problem_solved_and_avoids_domain_anchoring() -> None:
-    from git_my_parts.scorer.summarizer import normalize_problem_solved
+async def test_summarizer_method_a_formatting_parsing_and_no_anchoring() -> None:
+    from git_my_parts.scorer.summarizer import (
+        format_briefing_problem_solved,
+        normalize_problem_solved,
+        parse_briefing_sections,
+    )
 
     assert (
         normalize_problem_solved(["[언제 쓰나] A", "[적용 방식] B"])
@@ -672,41 +694,67 @@ async def test_summarizer_normalizes_list_problem_solved_and_avoids_domain_ancho
         normalize_problem_solved("['[언제 쓰나] A', '[적용 방식] B']")
         == "[언제 쓰나] A\n[적용 방식] B"
     )
-    assert (
-        normalize_problem_solved("[언제 쓰나] A\n[적용 방식] B")
-        == "[언제 쓰나] A\n[적용 방식] B"
-    )
     assert normalize_problem_solved(None) == ""
+
+    formatted = format_briefing_problem_solved(
+        core_mechanism="프롬프트를 받아 연속 배치로 추론합니다.",
+        key_highlights=["PagedAttention", "- 연속 배칭"],
+        when_to_use="고처리량 LLM 서빙이 필요할 때 씁니다.",
+        quick_start="`pip install vllm`",
+        prerequisites="CUDA GPU",
+    )
+    parsed = parse_briefing_sections(formatted)
+    assert parsed["is_briefing"] is True
+    assert parsed["core_mechanism"] == "프롬프트를 받아 연속 배치로 추론합니다."
+    assert parsed["key_highlights"] == ["PagedAttention", "연속 배칭"]
+    assert parsed["when_to_use"] == "고처리량 LLM 서빙이 필요할 때 씁니다."
+    assert parsed["quick_start"] == "`pip install vllm`"
+    assert parsed["prerequisites"] == "CUDA GPU"
+
+    legacy_parsed = parse_briefing_sections("[언제 쓰나] 구형\n[적용 방식] 구형\n[기대 결과] 구형")
+    assert legacy_parsed["is_briefing"] is False
+    assert len(legacy_parsed["legacy_lines"]) == 3
 
     captured_prompts: list[str] = []
     captured_configs: list[object] = []
 
-    class _ListProblemApi:
+    class _MethodAApi:
         async def generate_content(self, *, model: str, contents: str, config: object) -> object:
             captured_prompts.append(contents)
             captured_configs.append(config)
 
             class _Resp:
                 text = (
-                    '{"one_line_pitch": "로컬 추론 엔진(vLLM)", '
-                    '"problem_solved": ["[언제 쓰나] 서빙 시", "[적용 방식] pip install", '
-                    '"[기대 결과] 고속 처리"], '
-                    '"key_features": ["LLM 추론", "vLLM", "vLLM"]}'
+                    '{"one_line_pitch": "로컬 GPU에서 고속 LLM 서빙을 지원하는 추론 엔진입니다.", '
+                    '"core_mechanism": "요청 큐를 PagedAttention으로 묶어 토큰을 생성합니다.", '
+                    '"key_highlights": ["PagedAttention 메모리 최적화", "OpenAI 호환 서버 제공"], '
+                    '"when_to_use": "자체 서버에서 LLM API를 고속 서빙할 때 사용합니다.", '
+                    '"quick_start": "`pip install vllm && vllm serve meta-llama/Llama-3-8B`", '
+                    '"prerequisites": "Python 3.10+, NVIDIA GPU", '
+                    '"search_keywords": ["LLM 추론", "vLLM", "vLLM"]}'
                 )
 
             return _Resp()
 
     class _FakeClient:
         class aio:
-            models = _ListProblemApi()
+            models = _MethodAApi()
 
     backend = GeminiSummaryBackend(_FakeClient(), "gemini-3.5-flash-lite")
     summary = await backend.summarize(
-        "vllm-project/vllm", "<untrusted_readme>hi</untrusted_readme>"
+        "vllm-project/vllm",
+        "<untrusted_readme>hi</untrusted_readme>",
+        component_type="Code_Tool",
+        main_language="Python",
+        dependency_summary="5 packages",
     )
-    expected_ps = "[언제 쓰나] 서빙 시\n[적용 방식] pip install\n[기대 결과] 고속 처리"
-    assert summary.problem_solved == expected_ps
+    assert "[핵심 동작]" in summary.problem_solved
+    assert "[주요 특징]" in summary.problem_solved
+    assert "[언제 쓰나]" in summary.problem_solved
+    assert "[빠른 활용법]" in summary.problem_solved
+    assert "[전제조건] Python 3.10+, NVIDIA GPU" in summary.problem_solved
     assert summary.key_features == ["LLM 추론", "vLLM"]
+    assert "Main Language: Python" in captured_prompts[0]
     assert "UI 디자인" not in captured_prompts[0]
     assert "디자인 시스템" not in captured_prompts[0]
     assert "response_schema" in captured_configs[0]  # type: ignore[operator]
@@ -1107,8 +1155,12 @@ async def test_summary_token_budget_empty_pitch_fallback_and_html_strip() -> Non
             class _ValidResp:
                 text = (
                     '{"one_line_pitch": "한국어 요약", '
-                    '"problem_solved": "[언제 쓰나] 테스트", '
-                    '"key_features": ["테스트", "test"]}'
+                    '"core_mechanism": "입력을 처리합니다.", '
+                    '"key_highlights": ["기능1"], '
+                    '"when_to_use": "테스트 시 사용합니다.", '
+                    '"quick_start": "`pytest`", '
+                    '"prerequisites": "", '
+                    '"search_keywords": ["테스트", "test"]}'
                 )
 
             return _ValidResp()
@@ -1128,19 +1180,33 @@ async def test_summary_token_budget_empty_pitch_fallback_and_html_strip() -> Non
     assert res.is_provisional is False
 
 
-async def test_summary_backend_rejects_problem_solved_without_markers() -> None:
+async def test_summary_backend_rejects_english_plus_and_missing_briefing_fields() -> None:
     tried: list[str] = []
+    bad_payloads = [
+        (
+            '{"one_line_pitch": "English only pitch", '
+            '"core_mechanism": "x", "key_highlights": ["a"], '
+            '"when_to_use": "y", "quick_start": "z", "prerequisites": "", "search_keywords": ["k"]}'
+        ),
+        (
+            '{"one_line_pitch": "요약입니다 + tag1, tag2", '
+            '"core_mechanism": "x", "key_highlights": ["a"], '
+            '"when_to_use": "y", "quick_start": "z", "prerequisites": "", "search_keywords": ["k"]}'
+        ),
+        (
+            '{"one_line_pitch": "정상 한국어 요약", '
+            '"core_mechanism": "", "key_highlights": [], '
+            '"when_to_use": "y", "quick_start": "", "prerequisites": "", "search_keywords": ["k"]}'
+        ),
+    ]
 
     class _Models:
         async def generate_content(self, *, model: str, contents: str, config: object) -> object:
+            idx = len(tried)
             tried.append(model)
 
             class _Resp:
-                text = (
-                    '{"one_line_pitch": "요약", '
-                    '"problem_solved": ["Start here", "Hardware", "Models"], '
-                    '"key_features": ["wifi"]}'
-                )
+                text = bad_payloads[idx]
 
             return _Resp()
 
@@ -1148,10 +1214,10 @@ async def test_summary_backend_rejects_problem_solved_without_markers() -> None:
         class aio:
             models = _Models()
 
-    backend = GeminiSummaryBackend(_Client(), "m1", fallback_models=("m1", "m2"))
+    backend = GeminiSummaryBackend(_Client(), "m1", fallback_models=("m1", "m2", "m3"))
     with pytest.raises(QuotaExhaustedError):
         await backend.summarize("o/nav", "<untrusted_readme>x</untrusted_readme>")
-    assert tried == ["m1", "m2"]
+    assert tried == ["m1", "m2", "m3"]
 
 
 async def test_json_scorer_prompt_includes_main_language_hint() -> None:

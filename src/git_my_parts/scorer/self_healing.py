@@ -44,7 +44,7 @@ class QueueRunStats(BaseModel):
 
 
 def _is_summary_healthy(problem_solved: str) -> bool:
-    return not problem_solved or any(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS)
+    return not problem_solved or all(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS)
 
 
 class HealRunStats(BaseModel):
@@ -147,8 +147,10 @@ class SelfHealingWorker:
         )
 
     async def heal_provisional_parts(self, *, limit: int = 5) -> HealRunStats:
-        """Re-score provisional parts and re-summarize summaries lacking section markers."""
-        no_marker_sql = " AND ".join("instr(problem_solved, ?) = 0" for _ in PROBLEM_SOLVED_MARKERS)
+        """Re-score provisional parts and re-summarize summaries lacking required markers."""
+        no_marker_sql = (
+            "(" + " OR ".join("instr(problem_solved, ?) = 0" for _ in PROBLEM_SOLVED_MARKERS) + ")"
+        )
         with self.db.connect() as conn:
             rows = conn.execute(
                 f"""

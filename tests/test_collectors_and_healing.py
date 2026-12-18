@@ -652,7 +652,13 @@ async def test_heal_resummarizes_non_provisional_summaries_without_markers(tmp_p
         )
 
     db.upsert_part(_part("o/bad", "Start here\nHardware\nModels"))
-    db.upsert_part(_part("o/good", "[언제 쓰나] 정상\n[적용 방식] x\n[기대 결과] y"))
+    db.upsert_part(_part("o/legacy", "[언제 쓰나] 구형\n[적용 방식] x\n[기대 결과] y"))
+    db.upsert_part(
+        _part(
+            "o/good",
+            "[핵심 동작] 정상\n[주요 특징]\n- 특징\n[언제 쓰나] 시나리오\n[빠른 활용법] `uv run`",
+        )
+    )
     db.upsert_part(_part("o/unsummarized", ""))
 
     calls: list[str] = []
@@ -662,11 +668,18 @@ async def test_heal_resummarizes_non_provisional_summaries_without_markers(tmp_p
             calls.append(repo_id)
             existing = db.get_part(repo_id)
             assert existing is not None
-            updated = existing.model_copy(update={"problem_solved": "[언제 쓰나] 복구"})
+            updated = existing.model_copy(
+                update={
+                    "problem_solved": (
+                        "[핵심 동작] 복구\n[주요 특징]\n- 복구\n"
+                        "[언제 쓰나] 복구\n[빠른 활용법] `uv run`"
+                    )
+                }
+            )
             db.upsert_part(updated)
             return updated
 
     worker = SelfHealingWorker(db=db, pipeline=_Stub())  # type: ignore[arg-type]
     stats = await worker.heal_provisional_parts(limit=10)
-    assert calls == ["o/bad"]
-    assert (stats.checked, stats.upgraded, stats.still_provisional) == (1, 1, 0)
+    assert set(calls) == {"o/bad", "o/legacy"}
+    assert (stats.checked, stats.upgraded, stats.still_provisional) == (2, 2, 0)

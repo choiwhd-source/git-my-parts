@@ -1,4 +1,4 @@
-"""Bilingual search summary generator with zero-token 429 fallback."""
+"""Bilingual search summary generator with Method A briefing format and 429 fallback."""
 
 import ast
 import asyncio
@@ -37,14 +37,35 @@ _SUMMARY_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
         "one_line_pitch": {"type": "STRING"},
-        "problem_solved": {"type": "STRING"},
-        "key_features": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "core_mechanism": {"type": "STRING"},
+        "key_highlights": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "when_to_use": {"type": "STRING"},
+        "quick_start": {"type": "STRING"},
+        "prerequisites": {"type": "STRING"},
+        "search_keywords": {"type": "ARRAY", "items": {"type": "STRING"}},
     },
-    "required": ["one_line_pitch", "problem_solved", "key_features"],
+    "required": [
+        "one_line_pitch",
+        "core_mechanism",
+        "key_highlights",
+        "when_to_use",
+        "quick_start",
+        "prerequisites",
+        "search_keywords",
+    ],
 }
 
-
-PROBLEM_SOLVED_MARKERS: tuple[str, ...] = ("[언제 쓰나]", "[적용 방식]", "[기대 결과]")
+PROBLEM_SOLVED_MARKERS: tuple[str, ...] = (
+    "[핵심 동작]",
+    "[주요 특징]",
+    "[언제 쓰나]",
+    "[빠른 활용법]",
+)
+OPTIONAL_PROBLEM_SOLVED_MARKERS: tuple[str, ...] = ("[전제조건]",)
+_HANGUL_RE = re.compile(r"[\uac00-\ud7af]")
+_ALL_SECTION_MARKER_RE = re.compile(
+    r"(\[(?:핵심 동작|주요 특징|언제 쓰나|빠른 활용법|전제조건|적용 방식|기대 결과)\])"
+)
 
 
 def normalize_problem_solved(raw: Any) -> str:
@@ -62,6 +83,126 @@ def normalize_problem_solved(raw: Any) -> str:
         if isinstance(parsed, list):
             return "\n".join(str(item).strip() for item in parsed if str(item).strip())
     return text
+
+
+def format_briefing_problem_solved(
+    *,
+    core_mechanism: str,
+    key_highlights: Sequence[str],
+    when_to_use: str,
+    quick_start: str,
+    prerequisites: str = "",
+) -> str:
+    """Assemble Method A 5-section briefing into canonical marker-delimited text."""
+    mech = str(core_mechanism).strip()
+    when = str(when_to_use).strip()
+    quick = str(quick_start).strip()
+    prereq = str(prerequisites).strip()
+
+    bullet_lines: list[str] = []
+    for item in key_highlights:
+        cleaned = str(item).strip()
+        if not cleaned:
+            continue
+        if cleaned.startswith("- "):
+            bullet_lines.append(cleaned)
+        elif cleaned.startswith("-"):
+            bullet_lines.append(f"- {cleaned[1:].strip()}")
+        else:
+            bullet_lines.append(f"- {cleaned}")
+
+    sections: list[str] = [
+        f"[핵심 동작] {mech}",
+        "[주요 특징]\n" + "\n".join(bullet_lines) if bullet_lines else "[주요 특징]",
+        f"[언제 쓰나] {when}",
+        f"[빠른 활용법] {quick}",
+    ]
+    if prereq:
+        sections.append(f"[전제조건] {prereq}")
+    return "\n".join(sections)
+
+
+def parse_briefing_sections(problem_solved: str) -> dict[str, Any]:
+    """Parse Method A briefing (or legacy 3-line summary) into structured sections."""
+    normalized = normalize_problem_solved(problem_solved)
+    if not normalized:
+        return {
+            "is_briefing": False,
+            "core_mechanism": "",
+            "key_highlights": [],
+            "when_to_use": "",
+            "quick_start": "",
+            "prerequisites": "",
+            "legacy_lines": [],
+        }
+
+    is_briefing = all(marker in normalized for marker in PROBLEM_SOLVED_MARKERS)
+    if not is_briefing:
+        lines = [line.strip() for line in normalized.splitlines() if line.strip()]
+        return {
+            "is_briefing": False,
+            "core_mechanism": "",
+            "key_highlights": [],
+            "when_to_use": "",
+            "quick_start": "",
+            "prerequisites": "",
+            "legacy_lines": lines,
+        }
+
+    prepared = _ALL_SECTION_MARKER_RE.sub(r"\n\1", normalized).strip()
+    buckets: dict[str, list[str]] = {}
+    current_marker = ""
+    for raw_line in prepared.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        matched = _ALL_SECTION_MARKER_RE.match(line)
+        if matched:
+            current_marker = matched.group(1)
+            rest = line[len(current_marker) :].strip()
+            buckets.setdefault(current_marker, [])
+            if rest:
+                buckets[current_marker].append(rest)
+        elif current_marker:
+            buckets.setdefault(current_marker, []).append(line)
+
+    highlights: list[str] = []
+    for raw_item in buckets.get("[주요 특징]", []):
+        cleaned = raw_item.lstrip("-•* ").strip()
+        if cleaned:
+            highlights.append(cleaned)
+
+    return {
+        "is_briefing": True,
+        "core_mechanism": " ".join(buckets.get("[핵심 동작]", [])).strip(),
+        "key_highlights": highlights,
+        "when_to_use": " ".join(buckets.get("[언제 쓰나]", [])).strip(),
+        "quick_start": "\n".join(buckets.get("[빠른 활용법]", [])).strip(),
+        "prerequisites": " ".join(buckets.get("[전제조건]", [])).strip(),
+        "legacy_lines": [],
+    }
+
+
+def _component_summary_guidance(component_type: str) -> str:
+    if component_type == "MCP_Server":
+        return (
+            "Type Focus (MCP_Server): Explicitly state which AI clients (Claude, Cursor, etc.) "
+            "connect to which external target/tool, and include the MCP install/config command."
+        )
+    if component_type == "Prompt_Skill":
+        return (
+            "Type Focus (Prompt_Skill): List representative skills/templates actually included, "
+            "what workflow they automate, and exact install command or directory copy path."
+        )
+    if component_type == "Planning_Spec_Workflow":
+        return (
+            "Type Focus (Planning_Spec_Workflow): Explain what artifacts/workflows (PRD, ADR, "
+            "tasks, sandbox workspace) are produced step-by-step and how to start using it."
+        )
+    return (
+        "Type Focus (Code_Tool): Highlight concrete capabilities, real install/run command "
+        "(npm/pip/docker/curl), and typical developer integration pattern."
+    )
 
 
 class PartSummary(BaseModel):
@@ -85,8 +226,16 @@ class SummaryBackend(Protocol):
         *,
         component_type: str = "",
         core_paths: Sequence[str] = (),
+        description: str = "",
+        topics: Sequence[str] = (),
+        main_language: str = "",
+        dependency_summary: str = "",
+        core_code_paths: Sequence[str] = (),
+        core_prompt_paths: Sequence[str] = (),
+        core_spec_paths: Sequence[str] = (),
+        skill_md_excerpt: str = "",
     ) -> PartSummary:
-        """Generate a bilingual JSON summary for an analyzed repository."""
+        """Generate a structured Korean briefing JSON summary for an analyzed repository."""
         ...
 
 
@@ -155,27 +304,64 @@ class GeminiSummaryBackend:
         *,
         component_type: str = "",
         core_paths: Sequence[str] = (),
+        description: str = "",
+        topics: Sequence[str] = (),
+        main_language: str = "",
+        dependency_summary: str = "",
+        core_code_paths: Sequence[str] = (),
+        core_prompt_paths: Sequence[str] = (),
+        core_spec_paths: Sequence[str] = (),
+        skill_md_excerpt: str = "",
     ) -> PartSummary:
-        """Call Gemini Flash/Flash-Lite chain to produce structured JSON search summary."""
-        paths_text = ", ".join(core_paths[:6]) if core_paths else "(none)"
+        """Call Gemini Flash/Flash-Lite chain to produce Method A briefing JSON."""
+        code_text = ", ".join(core_code_paths[:6]) or "(none)"
+        prompt_text = ", ".join(core_prompt_paths[:6]) or "(none)"
+        spec_text = ", ".join(core_spec_paths[:6]) or "(none)"
+        fallback_paths = ", ".join(core_paths[:6]) if core_paths else "(none)"
+        topics_text = ", ".join(topics[:12]) if topics else "(none)"
+
+        context_lines = [
+            f"Repository: {repo_id}",
+            f"Component Type: {component_type or 'Unknown'}",
+            f"Main Language: {main_language or 'Unknown'}",
+            f"Dependency Summary: {dependency_summary or '(none)'}",
+            f"GitHub Description: {description or '(none)'}",
+            f"Topics: {topics_text}",
+        ]
+        if core_code_paths or core_prompt_paths or core_spec_paths:
+            context_lines.extend(
+                [
+                    f"Core Code Paths: {code_text}",
+                    f"Core Prompt Paths: {prompt_text}",
+                    f"Core Spec Paths: {spec_text}",
+                ]
+            )
+        else:
+            context_lines.append(f"Core Paths: {fallback_paths}")
+        if skill_md_excerpt.strip():
+            context_lines.append(
+                f"<skill_md_excerpt>\n{skill_md_excerpt[:2500].strip()}\n</skill_md_excerpt>"
+            )
+        context_lines.append(sandboxed_readme)
+
         prompt = (
-            "Summarize this GitHub repository for a developer parts catalog in JSON with keys:\n"
-            "1. one_line_pitch: One concise Korean sentence defining what this repository does, "
-            "naturally integrating key English technical terms in parentheses when helpful "
-            "(do NOT use '+' separators).\n"
-            "2. problem_solved: A single multi-line Korean string separated by '\\n' "
-            "(MUST be a single string, NOT a JSON array), avoiding vague marketing phrases:\n"
-            "   [언제 쓰나] Specific dev/design situation (1 sentence)\n"
-            "   [적용 방식] Install/plugin command (for Skill/MCP/CLI/library) OR "
-            "which core files to extract/copy (for code/PRD/spec templates) (1 sentence)\n"
-            "   [기대 결과] Concrete input -> output outcome (1 sentence)\n"
-            "3. key_features: 6-8 search-intent domain keywords derived STRICTLY from this "
-            "repository's actual domain and README (mix 3-4 Korean domain terms and 3-4 English "
-            "tech/domain terms). NEVER invent unrelated domains or copy generic examples.\n\n"
-            f"Repository: {repo_id}\n"
-            f"Component Type: {component_type or 'Unknown'}\n"
-            f"Core Paths: {paths_text}\n"
-            f"{sandboxed_readme}"
+            "Summarize this GitHub repository as a practical Korean engineering briefing in JSON. "
+            "Avoid vague marketing phrases and NEVER use '+' separators.\n"
+            "Keys:\n"
+            "1. one_line_pitch: One clear Korean sentence defining WHAT it does and HOW it works "
+            "(MUST be written in Korean with natural English technical terms if helpful; no '+').\n"
+            "2. core_mechanism: 1-2 Korean sentences explaining input -> processing -> output "
+            "mechanism (NOT install steps; for suites, explain the shared architecture).\n"
+            "3. key_highlights: 3-4 concrete Korean bullets of features or included modules.\n"
+            "4. when_to_use: 1-2 Korean sentences on practical dev/design scenarios.\n"
+            "5. quick_start: Concrete install/run command(s) (npm/pip/docker/npx/curl) or exact "
+            "core file/subdir paths from the README (not bare git clone; use backticks).\n"
+            "6. prerequisites: Required API keys, runtime (Docker/Node/Python), or IDE "
+            "(empty string if none).\n"
+            "7. search_keywords: 6-8 search-intent keywords derived STRICTLY from this repo "
+            "(mix 3-4 Korean and 3-4 English terms). NEVER invent unrelated domains.\n\n"
+            f"{_component_summary_guidance(component_type)}\n\n"
+            + "\n".join(context_lines)
         )
         candidates = [
             self.model_name,
@@ -212,7 +398,35 @@ class GeminiSummaryBackend:
                 pitch = str(data.get("one_line_pitch", "")).strip()
                 if not pitch:
                     raise ValueError("Empty one_line_pitch")
-                raw_features = data.get("key_features", [])
+                if " + " in pitch:
+                    raise ValueError("one_line_pitch contains forbidden '+' separator")
+                if not _HANGUL_RE.search(pitch):
+                    raise ValueError("one_line_pitch must contain Korean")
+
+                core_mechanism = str(data.get("core_mechanism", "")).strip()
+                when_to_use = str(data.get("when_to_use", "")).strip()
+                quick_start = str(data.get("quick_start", "")).strip()
+                prerequisites = str(data.get("prerequisites", "")).strip()
+                raw_highlights = data.get("key_highlights", [])
+                highlights = [
+                    str(item).strip()
+                    for item in (raw_highlights if isinstance(raw_highlights, list) else [])
+                    if str(item).strip()
+                ]
+                if not (core_mechanism and highlights and when_to_use and quick_start):
+                    raise ValueError("Method A briefing lacks required fields")
+
+                problem_solved = format_briefing_problem_solved(
+                    core_mechanism=core_mechanism,
+                    key_highlights=highlights,
+                    when_to_use=when_to_use,
+                    quick_start=quick_start,
+                    prerequisites=prerequisites,
+                )
+                if not all(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS):
+                    raise ValueError("problem_solved lacks required section markers")
+
+                raw_features = data.get("search_keywords", [])
                 dedup_features: list[str] = []
                 if isinstance(raw_features, list):
                     seen_kw: set[str] = set()
@@ -221,9 +435,7 @@ class GeminiSummaryBackend:
                         if kw and kw.lower() not in seen_kw:
                             seen_kw.add(kw.lower())
                             dedup_features.append(kw)
-                problem_solved = normalize_problem_solved(data.get("problem_solved", ""))
-                if not any(marker in problem_solved for marker in PROBLEM_SOLVED_MARKERS):
-                    raise ValueError("problem_solved lacks required section markers")
+
                 return PartSummary(
                     one_line_pitch=pitch,
                     problem_solved=problem_solved,
@@ -272,6 +484,12 @@ class SummaryGenerator:
         diet_readme_text: str,
         component_type: str = "",
         core_paths: Sequence[str] = (),
+        main_language: str = "",
+        dependency_summary: str = "",
+        core_code_paths: Sequence[str] = (),
+        core_prompt_paths: Sequence[str] = (),
+        core_spec_paths: Sequence[str] = (),
+        skill_md_excerpt: str = "",
     ) -> PartSummary:
         """Try LLM summarization and fall back to zero-token extraction on quota errors."""
         try:
@@ -280,6 +498,14 @@ class SummaryGenerator:
                 sandboxed_readme,
                 component_type=component_type,
                 core_paths=core_paths,
+                description=description,
+                topics=topics,
+                main_language=main_language,
+                dependency_summary=dependency_summary,
+                core_code_paths=core_code_paths,
+                core_prompt_paths=core_prompt_paths,
+                core_spec_paths=core_spec_paths,
+                skill_md_excerpt=skill_md_excerpt,
             )
         except QuotaExhaustedError:
             return zero_token_fallback_summary(description, topics, diet_readme_text)

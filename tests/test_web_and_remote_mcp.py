@@ -1714,3 +1714,71 @@ def test_settings_4_tabs_subreddit_chips_and_kpi_order(tmp_path: Path) -> None:
         scoring_page = client.get("/settings?tab=scoring", headers=headers)
         assert scoring_page.status_code == 200
         assert "community.subreddits" not in scoring_page.text
+
+
+def test_web_method_a_briefing_card_dashboard_preview_and_xss_escape(tmp_path: Path) -> None:
+    db = CatalogDB(db_path=tmp_path / "catalog.db")
+    db.initialize()
+    db.upsert_part(
+        PartRecord(
+            repo_id="org/briefing-tool",
+            url="https://github.com/org/briefing-tool",
+            status="ANALYZED",
+            component_type="Code_Tool",
+            one_line_pitch="코드 그래프를 생성해 에이전트 컨텍스트를 제공하는 도구입니다.",
+            problem_solved=(
+                "[핵심 동작] AST를 파싱해 그래프를 구축합니다.\n"
+                "[주요 특징]\n"
+                "- 로컬 실행 및 <script>alert(1)</script> 방어\n"
+                "- 다중 언어 지원\n"
+                "- 초저지연 검색\n"
+                "[언제 쓰나] 대규모 코드베이스 구조를 파악할 때 씁니다.\n"
+                "[빠른 활용법] `uv tool install briefing-tool` 실행\n"
+                "[전제조건] Python 3.11+"
+            ),
+            key_features=["코드그래프", "AST"],
+            scores=RubricScores(
+                quality=4.5,
+                performance=4.5,
+                trend=4.0,
+                compatibility=4.5,
+                maintenance=4.5,
+                lightness=4.5,
+                future_value=4.5,
+                total_score=4.4,
+                confidence=0.9,
+            ),
+        )
+    )
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        dash = client.get("/", headers=headers)
+        assert dash.status_code == 200
+        assert 'class="col-summary"' in dash.text
+        assert 'class="mini-ul"' in dash.text
+        assert 'class="mini-cmd"' in dash.text
+        assert '<code class="inline-cmd">uv tool install briefing-tool</code>' in dash.text
+        assert "<script>alert(1)</script>" not in dash.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in dash.text
+
+        detail = client.get("/parts/org/briefing-tool", headers=headers)
+        assert detail.status_code == 200
+        assert 'class="briefing-card"' in detail.text
+        assert '<details class="edit-accordion">' in detail.text
+        assert detail.text.index('class="briefing-card"') < detail.text.index(
+            'class="edit-accordion"'
+        )
+        assert "핵심 동작" in detail.text
+        assert "주요 특징" in detail.text
+        assert "빠른 활용법" in detail.text
+        assert "전제조건" in detail.text
+        assert '<textarea name="problem_solved" rows="10">' in detail.text
+        assert '<code class="inline-cmd">uv tool install briefing-tool</code>' in detail.text
+        assert "<script>alert(1)</script>" not in detail.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in detail.text

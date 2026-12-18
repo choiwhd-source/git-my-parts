@@ -12,6 +12,7 @@ from urllib.parse import quote, urlencode
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import AwesomeSeedHarvester
@@ -49,6 +50,7 @@ from git_my_parts.models import (
 )
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
 from git_my_parts.scorer.self_healing import SelfHealingWorker, rescore_analyzed_facts
+from git_my_parts.scorer.summarizer import parse_briefing_sections
 from git_my_parts.storage.db import CatalogDB
 from git_my_parts.web.metrics import (
     clamp_metrics_days,
@@ -59,6 +61,23 @@ from git_my_parts.web.metrics import (
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _PUBLIC_PATHS = frozenset({"/health", "/login"})
+
+
+def render_inline_code_html(text: str) -> Markup:
+    """Escape text and render `inline code` spans with copy buttons safely."""
+    parts = re.split(r"(`[^`\n]+`)", str(text or ""))
+    out: list[str] = []
+    for part in parts:
+        if part.startswith("`") and part.endswith("`") and len(part) >= 2:
+            escaped = str(escape(part[1:-1]))
+            out.append(
+                f'<code class="inline-cmd">{escaped}</code>'
+                f'<button type="button" class="copy-mini" '
+                f'data-copy="{escaped}" title="복사">복사</button>'
+            )
+        else:
+            out.append(str(escape(part)))
+    return Markup("".join(out))
 DEFAULT_MAX_CONCURRENT_ANALYSES = 3
 DEFAULT_ANALYZE_TIMEOUT_SECONDS = 90.0
 ALLOWED_PER_PAGE = (25, 50, 100)
@@ -362,6 +381,7 @@ def create_web_app(
 
     app = FastAPI(title="git-my-parts", lifespan=mcp_app.lifespan)
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    templates.env.filters["inline_code"] = render_inline_code_html
     analyze_semaphore = asyncio.Semaphore(max(1, max_concurrent_analyses))
     in_flight_repos: set[str] = set()
     effective_timeout = max(0.01, analyze_timeout_seconds)
@@ -647,6 +667,9 @@ def create_web_app(
             "dashboard.html",
             {
                 "parts": parts,
+                "briefings": {
+                    p.repo_id: parse_briefing_sections(p.problem_solved) for p in parts
+                },
                 "org_badges": org_badges,
                 "official_brand_counts": official_brand_counts,
                 "official_total_count": official_total_count,
@@ -1067,6 +1090,7 @@ def create_web_app(
             "part_detail.html",
             {
                 "part": part,
+                "briefing": parse_briefing_sections(part.problem_solved),
                 "taxonomy_labels": TAXONOMY_L2_LABELS,
                 "reviews": db.list_part_reviews(repo_id),
                 "feedback_tags": FEEDBACK_TAGS,
