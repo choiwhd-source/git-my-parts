@@ -19,11 +19,11 @@ A personal component catalog system that automatically collects and scores GitHu
 
 ## 2. Connecting Remote MCP from Other Projects / IDEs
 
-When the server is running (`http://<SERVER_HOST>:8765`), you can search the catalog and extract code or skills **from any project** with the configuration below.
+When the server is running (`https://<hostname>.<tailnet>.ts.net`), you can search the catalog and extract code or skills **from any project** with the configuration below.
 
 > [!IMPORTANT]
-> Replace `<SERVER_HOST>` with your server IP (or Tailscale IP / `127.0.0.1` over SSH tunnel), and `<GMP_MCP_BEARER_TOKEN>` with the token configured in your server `.env`.
-> For remote VPS deployments, avoid plain HTTP on a public IP—bind the server to `127.0.0.1:8765` and expose `https://<hostname>.<tailnet>.ts.net/mcp/` via `tailscale serve` (see [ORACLE_VPS_SETUP.md](deploy/ORACLE_VPS_SETUP.md)).
+> Replace `https://<hostname>.<tailnet>.ts.net` with your `tailscale serve` HTTPS URL (or use `http://127.0.0.1:8765/mcp/` over a local/SSH tunnel), and replace `<GMP_MCP_BEARER_TOKEN>` with the token configured in your server `.env`.
+> For remote VPS deployments, avoid plain HTTP on a public IP—bind the server to `127.0.0.1:8765` and expose HTTPS via `tailscale serve` (see [ORACLE_VPS_SETUP.md](deploy/ORACLE_VPS_SETUP.md)).
 
 ### A. Antigravity (Global `~/.gemini/config/mcp_config.json`)
 Registering it in the global config enables it automatically across all projects.
@@ -32,7 +32,7 @@ Registering it in the global config enables it automatically across all projects
 {
   "mcpServers": {
     "git-my-parts": {
-      "url": "http://<SERVER_HOST>:8765/mcp/",
+      "url": "https://<hostname>.<tailnet>.ts.net/mcp/",
       "headers": {
         "Authorization": "Bearer <GMP_MCP_BEARER_TOKEN>"
       }
@@ -47,7 +47,7 @@ Registering it in the global config enables it automatically across all projects
 {
   "mcpServers": {
     "git-my-parts": {
-      "url": "http://<SERVER_HOST>:8765/mcp/",
+      "url": "https://<hostname>.<tailnet>.ts.net/mcp/",
       "headers": {
         "Authorization": "Bearer <GMP_MCP_BEARER_TOKEN>"
       }
@@ -59,7 +59,7 @@ Registering it in the global config enables it automatically across all projects
 ### C. Claude Code CLI
 
 ```bash
-claude mcp add --transport http git-my-parts http://<SERVER_HOST>:8765/mcp/ \
+claude mcp add --transport http git-my-parts https://<hostname>.<tailnet>.ts.net/mcp/ \
   --header "Authorization: Bearer <GMP_MCP_BEARER_TOKEN>"
 ```
 
