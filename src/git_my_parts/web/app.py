@@ -60,7 +60,20 @@ from git_my_parts.web.metrics import (
 )
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
-_PUBLIC_PATHS = frozenset({"/health", "/login"})
+_PUBLIC_PATHS = frozenset({"/health", "/login", "/logout"})
+SESSION_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30
+
+
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
+
+
+def _apply_security_headers(response: Response) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 
 def render_inline_code_html(text: str) -> Markup:
@@ -389,9 +402,9 @@ def create_web_app(
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Response:
         if request.url.path.startswith("/.well-known/"):
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return _apply_security_headers(JSONResponse({"detail": "Not Found"}, status_code=404))
         if not expected_token or request.url.path in _PUBLIC_PATHS:
-            return await call_next(request)
+            return _apply_security_headers(await call_next(request))
 
         auth_header = request.headers.get("Authorization", "")
         token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
@@ -403,11 +416,13 @@ def create_web_app(
             bool(cookie_token) and _tokens_match(cookie_token, expected_token)
         )
         if is_valid:
-            return await call_next(request)
+            return _apply_security_headers(await call_next(request))
 
         if request.url.path.startswith("/mcp") or request.method != "GET":
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        return RedirectResponse(url="/login", status_code=303)
+            return _apply_security_headers(
+                JSONResponse({"detail": "Unauthorized"}, status_code=401)
+            )
+        return _apply_security_headers(RedirectResponse(url="/login", status_code=303))
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -428,7 +443,20 @@ def create_web_app(
                 status_code=401,
             )
         resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie("gmp_session", token.strip(), httponly=True, samesite="lax")
+        resp.set_cookie(
+            "gmp_session",
+            token.strip(),
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            max_age=SESSION_COOKIE_MAX_AGE_SECONDS,
+        )
+        return resp
+
+    @app.post("/logout")
+    async def logout() -> Response:
+        resp = RedirectResponse(url="/login", status_code=303)
+        resp.delete_cookie("gmp_session", path="/", samesite="lax")
         return resp
 
     @app.get("/", response_class=HTMLResponse)

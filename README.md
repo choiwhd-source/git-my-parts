@@ -23,6 +23,7 @@ When the server is running (`http://<SERVER_HOST>:8765`), you can search the cat
 
 > [!IMPORTANT]
 > Replace `<SERVER_HOST>` with your server IP (or Tailscale IP / `127.0.0.1` over SSH tunnel), and `<GMP_MCP_BEARER_TOKEN>` with the token configured in your server `.env`.
+> For remote VPS deployments, avoid plain HTTP on a public IP—bind the server to `127.0.0.1:8765` and expose `https://<hostname>.<tailnet>.ts.net/mcp/` via `tailscale serve` (see [ORACLE_VPS_SETUP.md](deploy/ORACLE_VPS_SETUP.md)).
 
 ### A. Antigravity (Global `~/.gemini/config/mcp_config.json`)
 Registering it in the global config enables it automatically across all projects.

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Sequence
 
 from eval.runner import (
@@ -29,6 +30,12 @@ from git_my_parts.scorer.self_healing import (
     rescore_analyzed_facts,
 )
 from git_my_parts.storage.db import CatalogDB
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower() in _LOOPBACK_HOSTS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +121,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument("--host", default=None, help="Bind host (default from Settings)")
     serve_parser.add_argument("--port", type=int, default=None, help="Bind port (default 8765)")
+    serve_parser.add_argument(
+        "--allow-insecure-no-auth",
+        action="store_true",
+        help="Allow binding to a non-loopback host without an auth token",
+    )
 
     audit_parser = subparsers.add_parser(
         "audit",
@@ -289,8 +301,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = get_settings()
         host = args.host or settings.server_host
         port = args.port or settings.server_port
+        has_token = bool(settings.mcp_bearer_token or settings.web_admin_token)
+        if not _is_loopback_host(host) and not has_token and not args.allow_insecure_no_auth:
+            print(
+                f"Refusing to bind to non-loopback host {host!r} without "
+                "GMP_MCP_BEARER_TOKEN or GMP_WEB_ADMIN_TOKEN configured. "
+                "Bind to 127.0.0.1 (with tailscale serve) or pass --allow-insecure-no-auth.",
+                file=sys.stderr,
+            )
+            return 1
         app = create_web_app()
-        uvicorn.run(app, host=host, port=port)
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            proxy_headers=True,
+            forwarded_allow_ips="127.0.0.1,::1",
+        )
         return 0
 
     if args.command == "audit":

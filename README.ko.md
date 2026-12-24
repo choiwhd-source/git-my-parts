@@ -23,6 +23,7 @@ GitHub 오픈소스 코드·프롬프트·스킬·기획/설계 템플릿을 자
 
 > [!IMPORTANT]
 > `<SERVER_HOST>`에는 서버 IP(또는 Tailscale IP / SSH 터널링 시 `127.0.0.1`), `<GMP_MCP_BEARER_TOKEN>`에는 서버 `.env`에 설정된 토큰을 입력하세요.
+> 원격 VPS에서는 공인 IP 평문 HTTP 접속 대신 `127.0.0.1:8765` 바인딩 + `tailscale serve` 자동 HTTPS(`https://<hostname>.<tailnet>.ts.net/mcp/`) 사용을 권장합니다([ORACLE_VPS_SETUP.md](deploy/ORACLE_VPS_SETUP.md) 참고).
 
 ### A. Antigravity (`[글로벌 최상위 / Global]` `~/.gemini/config/mcp_config.json`)
 전역 설정에 등록해 두면 모든 프로젝트에서 자동으로 활성화됩니다.

@@ -150,11 +150,11 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 
 ### 4.1 원격 MCP 서버 (`Streamable HTTP / SSE`)
 - 로컬 개발 머신의 IDE(`Cursor`, `Claude Code`, `Antigravity`)에서 Oracle VPS의 `gmp-mcp`에 원격 접속할 수 있도록 `Streamable HTTP` 트랜스포트를 지원한다.
-- **보안:** `GMP_MCP_BEARER_TOKEN` 환경변수를 통한 **Bearer 토큰 인증 필수**(또는 `127.0.0.1`/Tailscale VPN 인터페이스 바인딩 전용). OAuth 미사용 서버이므로 `/.well-known/*` 탐색 경로는 리다이렉트 없이 즉시 `404`를 반환한다.
+- **보안:** `GMP_MCP_BEARER_TOKEN` 환경변수를 통한 **Bearer 토큰 인증 필수**(또는 `127.0.0.1`/Tailscale VPN + `tailscale serve` 자동 HTTPS 프록시 바인딩 전용). `gmp serve`는 루프백(`127.0.0.1`, `::1`, `localhost`) 이외의 호스트에 바인딩할 때 인증 토큰이 비어 있으면 기동을 거부(Fail-Closed)한다(`--allow-insecure-no-auth` 명시 시에만 예외). OAuth 미사용 서버이므로 `/.well-known/*` 탐색 경로는 리다이렉트 없이 즉시 `404`를 반환한다.
 
 ### 4.2 경량 Web 관리 콘솔 (`FastAPI + Jinja2/HTMX`, `src/git_my_parts/web/`)
 - **저자원 원칙:** 무거운 SPA 빌드/Node 서버 없이 `FastAPI + Jinja2 + HTMX` 서버 사이드 렌더링으로 추가 메모리 30~50MB 이내에서 동작한다.
-- **인증 보호:** 관리자 비밀번호/토큰 기반 세션 쿠키(또는 Basic/Bearer 인증)로 외부 무단 수정 차단.
+- **인증 보호:** 관리자 비밀번호/토큰 기반 세션 쿠키(또는 Basic/Bearer 인증)로 외부 무단 수정 차단. HTTPS 및 신뢰된 로컬 프록시(`X-Forwarded-Proto: https`, `forwarded_allow_ips="127.0.0.1,::1"`) 환경에서는 `gmp_session` 쿠키에 `Secure`, `HttpOnly`, `SameSite=lax`, `Max-Age=2592000`(30일)을 자동 부여하며, 멱등 `POST /logout`으로 세션을 해제한다. 모든 응답에 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` 보안 헤더를 포함한다.
 - **핵심 관리 기능:**
   1. **카탈로그 열람·필터·페이지네이션·반응형 UI:** 상단 영문 메뉴(`Parts`, `Audit`, `Settings`) 및 6개 클릭형 컴팩트 KPI 카드(`ALL`, `ANALYZED`, `REVIEW`, `PENDING`, `SKIPPED`, `EXCLUDED` — `--review` 강조 및 재클릭 토글 해제/`Reset` 지원), `status`/`needs_review`/`source`/`component_type`/`org_tier`/`org_brand`/`min_stars`/`favorite`(즐겨찾기만 보기 — 체크박스 변경 시 즉시 자동 제출)별 조회, 목록·상세의 ☆/★ 즐겨찾기 토글(`POST /parts/{repo_id}/favorite`, `value=1|0`, `next_url`은 내부 상대 경로만 허용), 조건부 1줄 공식 빅테크 브랜드 칩 바(데스크톱 `flex-wrap`, 모바일 숨김 스크롤바 + 활성 칩 중앙 자동 복원) 및 소셜 출처 배지(`HN`, `r/...`, `Lobsters`) 지원, **방식 A 요약 셀 미리보기(한 줄 정의 + 주요 특징 상위 2개 + 빠른 활용법 인라인 커맨드/복사, 데스크톱 `Summary` 컬럼 최우선 폭 44% 배분)**. 기본 정렬은 **추가일 최신순(`added`)**이며 `page`/`per_page`(25/50/100) 페이지네이션, 모바일(`<= 768px`) 필터 2열 그리드·카드형 스택, `.table-wrap` 및 `16px` 입력창을 적용한다.
   2. **부품 수정·보완·정리:** **상세 페이지 최상단 읽기 전용 방식 A 5섹션 실무 브리핑 카드(`[핵심 동작]`, `[주요 특징]`, `[언제 쓰나]`, `[빠른 활용법]` 인라인 코드 복사 버튼, `[전제조건]` 및 키워드 칩; 구 포맷 안전 폴백 포함)**, **기본 접힘 상태의 편집 아코디언(`<details class="edit-accordion">`) 내부** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`(확장 편집 영역 `rows=10`), `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`, `SKIPPED ↔ ANALYZED` 상태 전환, 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **상세 페이지 `Analyzed By` 정식 채점/임시 폴백 배지·스킬 호환/보안 정적 진단 카드(`skill_audit`: 0~100점·호환 하네스·보안 경고) 및 분석 진행 중(`in_progress`)·한도 초과(`rate_limited`)·외부 오류(`error`) 안전 배너**, **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
@@ -163,7 +163,7 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
 
 ### 4.3 Oracle VPS 무인 운영 (`deploy/`)
 - `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp heal --pending-limit 40; rc=$?; gmp backup --keep-days 7 || true; exit $rc` 구조로 크롤링 일시 실패 시에도 일일 힐링과 무중단 SQLite WAL 스냅샷 백업(`data/backups/`, 7일 롤링)이 독립 실행되며, `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
-- `gmp-mcp.service` (`MemoryMax=300M`) & `gmp-web.service` (`MemoryMax=250M`): SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
+- `gmp-server.service` (`--host 127.0.0.1 --port 8765`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `MemoryMax=550M`): 외부 포트를 닫고 로컬 루프백에만 바인딩한 뒤 `tailscale serve --bg 8765`로 자동 HTTPS 서빙. SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
 
 ### 4.4 크롬 확장 원클릭 수집 연동 (Chrome Extension, Manifest V3)
 GitHub 저장소 페이지에서 매번 URL을 복사·붙여넣기하지 않고, 브라우저 툴바 아이콘 클릭(또는 단축키) 한 번으로 수동 수집 및 즉시 분석을 트리거하는 경량 연동 구조다.

@@ -1782,3 +1782,136 @@ def test_web_method_a_briefing_card_dashboard_preview_and_xss_escape(tmp_path: P
         assert '<code class="inline-cmd">uv tool install briefing-tool</code>' in detail.text
         assert "<script>alert(1)</script>" not in detail.text
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in detail.text
+
+
+def test_login_cookie_sets_secure_and_max_age_over_https_and_proxy(tmp_path: Path) -> None:
+    db = _seed_db(tmp_path)
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+
+    with TestClient(app) as client:
+        http_resp = client.post("/login", data={"token": "secret123"}, follow_redirects=False)
+        assert http_resp.status_code == 303
+        http_cookie = http_resp.headers.get("set-cookie", "").lower()
+        assert "gmp_session=secret123" in http_cookie
+        assert "httponly" in http_cookie
+        assert "samesite=lax" in http_cookie
+        assert "max-age=2592000" in http_cookie
+        assert "secure" not in http_cookie
+
+        proxy_resp = client.post(
+            "/login",
+            data={"token": "secret123"},
+            headers={"X-Forwarded-Proto": "https"},
+            follow_redirects=False,
+        )
+        assert proxy_resp.status_code == 303
+        proxy_cookie = proxy_resp.headers.get("set-cookie", "").lower()
+        assert "gmp_session=secret123" in proxy_cookie
+        assert "secure" in proxy_cookie
+        assert "httponly" in proxy_cookie
+        assert "samesite=lax" in proxy_cookie
+        assert "max-age=2592000" in proxy_cookie
+
+    with TestClient(app, base_url="https://testserver") as https_client:
+        https_resp = https_client.post(
+            "/login", data={"token": "secret123"}, follow_redirects=False
+        )
+        assert https_resp.status_code == 303
+        https_cookie = https_resp.headers.get("set-cookie", "").lower()
+        assert "secure" in https_cookie
+        assert "max-age=2592000" in https_cookie
+
+
+def test_security_headers_present_on_responses(tmp_path: Path) -> None:
+    db = _seed_db(tmp_path)
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+
+    with TestClient(app) as client:
+        for resp in [
+            client.get("/health"),
+            client.get("/login"),
+            client.get("/.well-known/oauth-authorization-server"),
+            client.get("/", follow_redirects=False),
+            client.get("/", headers={"Authorization": "Bearer secret123"}),
+        ]:
+            assert resp.headers.get("x-content-type-options") == "nosniff"
+            assert resp.headers.get("x-frame-options") == "DENY"
+            assert resp.headers.get("referrer-policy") == "same-origin"
+
+
+def test_logout_clears_session_cookie_and_redirects(tmp_path: Path) -> None:
+    db = _seed_db(tmp_path)
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+
+    with TestClient(app) as client:
+        anon_logout = client.post("/logout", follow_redirects=False)
+        assert anon_logout.status_code == 303
+        assert anon_logout.headers["location"] == "/login"
+        anon_cookie = anon_logout.headers.get("set-cookie", "").lower()
+        assert "gmp_session=" in anon_cookie
+        assert "max-age=0" in anon_cookie
+
+        client.post("/login", data={"token": "secret123"}, follow_redirects=False)
+        authed_logout = client.post("/logout", follow_redirects=False)
+        assert authed_logout.status_code == 303
+        assert authed_logout.headers["location"] == "/login"
+        authed_cookie = authed_logout.headers.get("set-cookie", "").lower()
+        assert "gmp_session=" in authed_cookie
+        assert "max-age=0" in authed_cookie
+
+
+def test_cli_serve_fail_closed_on_non_loopback_without_token(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import uvicorn
+
+    from git_my_parts import cli
+    from git_my_parts.config import Settings
+
+    calls: list[dict[str, object]] = []
+
+    def fake_run(app: object, **kwargs: object) -> None:
+        calls.append({"app": app, **kwargs})
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(
+        cli,
+        "get_settings",
+        lambda: Settings(mcp_bearer_token="", web_admin_token="", _env_file=None),  # type: ignore[call-arg]
+    )
+    monkeypatch.setattr("git_my_parts.web.app.create_web_app", lambda: object())
+
+    rc = cli.main(["serve", "--host", "0.0.0.0", "--port", "8765"])
+    assert rc == 1
+    assert calls == []
+    assert "token" in capsys.readouterr().err.lower()
+
+    rc_loopback = cli.main(["serve", "--host", "127.0.0.1", "--port", "8765"])
+    assert rc_loopback == 0
+    assert len(calls) == 1
+    assert calls[0]["host"] == "127.0.0.1"
+    assert calls[0]["port"] == 8765
+    assert calls[0]["proxy_headers"] is True
+    assert calls[0]["forwarded_allow_ips"] == "127.0.0.1,::1"
+
+    rc_override = cli.main(
+        ["serve", "--host", "0.0.0.0", "--port", "8765", "--allow-insecure-no-auth"]
+    )
+    assert rc_override == 0
+    assert len(calls) == 2
+    assert calls[1]["host"] == "0.0.0.0"
+    assert calls[1]["proxy_headers"] is True
+    assert calls[1]["forwarded_allow_ips"] == "127.0.0.1,::1"
