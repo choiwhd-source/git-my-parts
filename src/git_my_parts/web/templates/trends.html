@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Trends - git-my-parts{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+  <div class="sub-tabs" style="margin-bottom:0;">
+    <a class="sub-tab{% if view == 'github' %} active{% endif %}" href="{{ trends_url(view='github', match='', lang='') }}">GitHub Trending</a>
+    <a class="sub-tab{% if view == 'catalog' %} active{% endif %}" href="{{ trends_url(view='catalog', match='', lang='') }}">내 수집 다이제스트</a>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+    {% if view == 'github' %}
+    <form method="post" action="/trends/refresh" class="compact-inline" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='갱신 중...';">
+      <input type="hidden" name="period" value="{{ period }}" />
+      <button type="submit" class="secondary" data-orig-text="지금 새로고침">지금 새로고침</button>
+    </form>
+    {% endif %}
+    <button type="button" id="copy-digest-btn" onclick="copyDigestMarkdown()">마크다운 복사</button>
+  </div>
+</div>
+
+<div class="sub-tabs">
+  <a class="sub-tab{% if period == 'daily' %} active{% endif %}" href="{{ trends_url(period='daily') }}">일간 (Daily)</a>
+  <a class="sub-tab{% if period == 'weekly' %} active{% endif %}" href="{{ trends_url(period='weekly') }}">주간 (Weekly)</a>
+  <a class="sub-tab{% if period == 'monthly' %} active{% endif %}" href="{{ trends_url(period='monthly') }}">월간 (Monthly)</a>
+</div>
+
+{% if error %}
+<div class="panel" style="border-color:var(--bad);color:#fca5a5;">
+  <strong>갱신 오류:</strong> {{ error }}
+</div>
+{% endif %}
+{% if warning %}
+<div class="panel" style="border-color:var(--warn);color:#fde68a;">
+  <strong>안내:</strong> {{ warning }}
+</div>
+{% endif %}
+
+<div class="panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font-size:0.86rem;color:var(--muted);">
+  <div>
+    {% if view == 'github' %}
+      <strong style="color:var(--text);">{{ period_ko }}</strong> · 전체 <strong>{{ total_items }}</strong>건 · 내 DB 매칭 <strong style="color:var(--accent);">{{ matched_count }}</strong>건 · 미수집 <strong>{{ unmatched_count }}</strong>건
+    {% else %}
+      <strong style="color:var(--text);">최근 {{ digest_days }}일</strong> 신규 분석 <strong>{{ total_items }}</strong>건
+    {% endif %}
+  </div>
+  {% if fetched_at and view == 'github' %}
+  <div>마지막 갱신 (UTC): {{ fetched_at }}</div>
+  {% endif %}
+</div>
+
+{% if view == 'github' %}
+<div class="chip-list">
+  <a class="chip{% if match == 'all' and not lang and not interest %} active{% endif %}" href="{{ trends_url(match='all', lang='', interest='') }}" style="{{ 'border-color:var(--accent);color:var(--text);' if match == 'all' and not lang and not interest else '' }}">전체 ({{ total_items }})</a>
+  <a class="chip" href="{{ trends_url(interest='' if interest else '1') }}" style="{{ 'border-color:var(--ok);color:#86efac;' if interest else '' }}">내 관심 주제만 ({{ interest_count }})</a>
+  <a class="chip" href="{{ trends_url(match='matched') }}" style="{{ 'border-color:var(--accent);color:var(--text);' if match == 'matched' else '' }}">내 DB 매칭됨 ({{ matched_count }})</a>
+  <a class="chip" href="{{ trends_url(match='unmatched') }}" style="{{ 'border-color:var(--accent);color:var(--text);' if match == 'unmatched' else '' }}">미수집만 ({{ unmatched_count }})</a>
+  {% for language, cnt in top_languages %}
+  <a class="chip" href="{{ trends_url(lang='' if lang == language else language) }}" style="{{ 'border-color:var(--accent);color:var(--text);' if lang == language else '' }}">{{ language }} ({{ cnt }})</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if cards %}
+<div class="trend-grid">
+  {% for c in cards %}
+  {% set part = c.part %}
+  <article class="trend-card{% if part %} matched{% endif %}">
+    <div class="trend-card-head">
+      <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;">
+        <span class="trend-rank">#{{ c.rank }}</span>
+        <div style="min-width:0;">
+          <div class="trend-title">
+            {% if part %}
+              <a href="/parts/{{ part.repo_id }}">{{ c.repo_id }}</a>
+            {% else %}
+              <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer">{{ c.repo_id }}</a>
+            {% endif %}
+            {% if c.org_tier == 'ENTERPRISE_OFFICIAL' %}
+              <span class="src-tag" style="background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);">{{ c.org_brand }} 공식</span>
+            {% elif c.org_tier == 'VERIFIED_TEAM' %}
+              <span class="src-tag" style="background:rgba(167,139,250,0.14);color:#c4b5fd;border:1px solid rgba(167,139,250,0.3);">{{ c.org_brand }}</span>
+            {% endif %}
+            {% if c.is_interest %}
+              <span class="src-tag" style="background:rgba(34,197,94,0.14);color:#86efac;border:1px solid rgba(34,197,94,0.35);">관심 주제</span>
+            {% endif %}
+          </div>
+          <div class="trend-meta" style="margin-top:3px;">
+            <span>{{ c.language }}</span>
+            <span>★ {{ "{:,}".format(c.stars) }}</span>
+            {% if c.forks %}<span>Fork {{ "{:,}".format(c.forks) }}</span>{% endif %}
+            {% if part %}
+              <span class="badge {{ part.status }}">{{ part.status }}</span>
+              {% if part.status == 'ANALYZED' %}
+              <span style="color:var(--accent);font-weight:700;">{{ "%.2f"|format(part.scores.total_score) }}점</span>
+              {% endif %}
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% if c.stars_delta > 0 %}
+      <span class="delta-badge">+{{ "{:,}".format(c.stars_delta) }}★ {{ period_label }}</span>
+      {% endif %}
+    </div>
+
+    {% if part and part.one_line_pitch %}
+      <p class="trend-desc" style="font-weight:600;color:#f8fafc;">{{ part.one_line_pitch }}</p>
+      {% if part.key_features %}
+      <ul class="mini-ul">
+        {% for feat in part.key_features[:2] %}
+        <li>{{ feat }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    {% elif c.description %}
+      <p class="trend-desc" style="color:var(--muted);">{{ c.description }}</p>
+    {% else %}
+      <p class="trend-desc" style="color:var(--muted);">설명이 제공되지 않았습니다.</p>
+    {% endif %}
+
+    <div class="trend-actions">
+      {% if part %}
+        <a href="/parts/{{ part.repo_id }}" class="badge" style="padding:5px 10px;">상세 보기</a>
+        <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer" style="font-size:0.82rem;color:var(--muted);">GitHub ↗</a>
+      {% else %}
+        <form method="post" action="/manual" class="compact-inline" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='추가 중...';">
+          <input type="hidden" name="url" value="{{ c.url }}" />
+          <input type="hidden" name="analyze_now" value="1" />
+          <input type="hidden" name="next_url" value="{{ current_url }}" />
+          <button type="submit" data-orig-text="+ 카탈로그 추가·분석" style="padding:5px 10px;font-size:0.8rem;">+ 카탈로그 추가·분석</button>
+        </form>
+        <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer" style="font-size:0.82rem;color:var(--muted);">GitHub ↗</a>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="panel" style="text-align:center;padding:28px 16px;color:var(--muted);">
+  {% if view == 'catalog' %}
+    <p style="margin:0 0 10px;">최근 {{ digest_days }}일 내 새로 분석된 레포가 없습니다.</p>
+    <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+      <a class="sub-tab" href="{{ trends_url(period='weekly') }}">주간 보기</a>
+      <a class="sub-tab" href="{{ trends_url(period='monthly') }}">월간 보기</a>
+      <a class="sub-tab" href="/">전체 Parts 보기</a>
+    </div>
+  {% else %}
+    <p style="margin:0;">조건에 맞는 트렌딩 레포가 없습니다.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+<textarea id="digest-md" style="position:absolute;left:-9999px;top:0;" aria-hidden="true">{{ digest_markdown }}</textarea>
+
+<script>
+function copyDigestMarkdown() {
+  var ta = document.getElementById("digest-md");
+  var btn = document.getElementById("copy-digest-btn");
+  if (!ta || !btn) return;
+  var text = ta.value;
+  var done = function() {
+    var orig = btn.dataset.origText || btn.textContent;
+    btn.dataset.origText = orig;
+    btn.textContent = "복사됨!";
+    setTimeout(function() { btn.textContent = orig; }, 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(function() {
+      ta.select();
+      document.execCommand("copy");
+      done();
+    });
+  } else {
+    ta.select();
+    document.execCommand("copy");
+    done();
+  }
+}
+
+window.addEventListener("pageshow", function() {
+  document.querySelectorAll("button[data-orig-text]").forEach(function(b) {
+    b.disabled = false;
+    b.textContent = b.dataset.origText;
+  });
+});
+</script>
+{% endblock %}

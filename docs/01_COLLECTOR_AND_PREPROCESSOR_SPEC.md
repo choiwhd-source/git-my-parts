@@ -48,6 +48,16 @@
   - `gittrend.io/best/` URL 패턴 및 고선별 큐레이터 피드는 키워드 필터를 자동 면제하고, 범용 피드(`GH Trending`, `Changelog News`, `GitHub Blog AI`, `GitTrend Rising`)에는 단어 경계(`\b`) 관심 키워드 필터를 추가 적용한다. 모든 후보는 `gate.min_stars.community = 1000` (최근 90일 커밋, 비아카이브·비포크)을 통과해야 적재한다.
   - 다중 피드 중복 언급(`mentions >= 2`) 레포를 최우선 승격한 뒤 피드 간 라운드로빈으로 균형 선발하고, `community_source`에 피드 라벨(예: `GeekNews`, `GitTrend AI Agent`)을 기록한다.
 
+### Track 1d: GitHub 공식 Trending 수집기 (`GitHubTrendingCollector`)
+- **목적:** GitHub 공식 REST/GraphQL API에 없는 일간·주간·월간 급상승(`stars today / this week / this month`) 순위를 직접 확보해 `/trends` 페이지에 제공하고, 관심 키워드 일치 신규 레포만 선별적으로 카탈로그 큐에 편입한다.
+- **수집 대상 및 파싱 계약:**
+  - `https://github.com/trending?since=daily|weekly|monthly` 3개 페이지를 신규 외부 의존성 없이 `httpx` + Python 표준 라이브러리(`re`, `html`)로 파싱한다(타임아웃 `15s`, `User-Agent: git-my-parts/1.0`).
+  - 각 항목에서 `rank`, `repo_id`, `url`, `description`, `language`, `stars`, `forks`, `stars_delta`를 추출해 `github_trending_cache` 테이블에 기간별 원자적 스냅샷으로 저장한다.
+  - HTTP 오류 또는 파싱 결과 0건일 때는 **기존 캐시를 삭제·덮어쓰지 않고 보존**하며, 한 기간의 실패가 나머지 기간 및 타 크롤링 트랙을 중단시키지 않도록 장애 격리한다.
+- **하이브리드 자동 편입 규칙 (무료 할당량 방어):**
+  - 캐시된 전체 항목은 `/trends` 페이지에 모두 노출해 내 DB 매칭(`parts_catalog`) 결과를 함께 보여 준다.
+  - `PENDING` 자동 편입은 `dynamic_keywords`(`track1`) + `DEFAULT_COMMUNITY_INTEREST_KEYWORDS` 중 하나 이상이 `repo_id`/`description`에 단어 경계 매칭되고, `blocked_keywords`에 걸리지 않으며, DB에 미등록(대소문자 무시)인 신규 레포에 한해 `source_track='trend'`, `priority='P1'`, `status='PENDING'`, `community_source='github_trending'`으로 최대 `limit`건만 등록한다.
+
 ### Track 2: 검증된 명작(Evergreen) 수집기 (매주 일요일 03:00 KST)
 - **목적:** 예전부터 검증되었고 현재도 활발히 유지보수되는 핵심 오픈소스 및 실무 기획/설계 방법론 확보
 - **GitHub Search API 쿼리 예시 (실행일 기준 동적 상대 기간 `TODAY - 180d` 적용):**

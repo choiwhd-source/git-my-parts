@@ -174,3 +174,20 @@ CREATE TABLE IF NOT EXISTS awesome_seeds (
     added_source TEXT DEFAULT 'seed',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS github_trending_cache (
+    period TEXT NOT NULL CHECK(period IN ('daily', 'weekly', 'monthly')),
+    rank INTEGER NOT NULL CHECK(rank >= 1),
+    repo_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    language TEXT DEFAULT 'Unknown',
+    stars INTEGER DEFAULT 0,
+    forks INTEGER DEFAULT 0,
+    stars_delta INTEGER DEFAULT 0,
+    fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (period, rank)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trending_cache_period_repo
+    ON github_trending_cache(period, LOWER(repo_id));

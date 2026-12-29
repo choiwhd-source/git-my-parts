@@ -82,8 +82,19 @@
     details.edit-accordion[open] > summary::after { content: "접기 ▴"; color: var(--accent); }
     details.edit-accordion[open] > summary { border-bottom: 1px solid var(--border); }
     .edit-accordion-body { padding: 14px; }
+    .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .trend-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .trend-card.matched { border-color: rgba(56, 189, 248, 0.45); }
+    .trend-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .trend-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 24px; padding: 0 7px; border-radius: 6px; background: #0b1220; border: 1px solid var(--border); color: var(--accent); font-size: 0.78rem; font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .trend-title { font-size: 0.98rem; font-weight: 700; word-break: break-word; }
+    .delta-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; background: rgba(34, 197, 94, 0.14); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .trend-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .trend-desc { font-size: 0.88rem; color: var(--text); margin: 0; line-height: 1.45; }
+    .trend-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: auto; padding-top: 6px; border-top: 1px solid rgba(51, 65, 85, 0.65); }
     @media (max-width: 960px) {
       .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .trend-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 768px) {
       header { padding: 10px 14px; flex-wrap: wrap; }
@@ -118,6 +129,7 @@
     <div><strong>git-my-parts</strong> <span style="color:var(--muted);font-size:0.85rem;">Parts Catalog &amp; Remote MCP</span></div>
     <nav>
       <a href="/" class="{{ 'active' if request.url.path == '/' else '' }}">Parts</a>
+      <a href="/trends" class="{{ 'active' if request.url.path.startswith('/trends') else '' }}">Trends</a>
       <a href="/audit" class="{{ 'active' if request.url.path.startswith('/audit') else '' }}">Audit</a>
       <a href="/system" class="{{ 'active' if request.url.path.startswith('/system') else '' }}">System</a>
       <a href="/settings" class="{{ 'active' if request.url.path.startswith('/settings') else '' }}">Settings</a>

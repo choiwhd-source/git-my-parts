@@ -858,3 +858,21 @@ class PartReview(_FrozenModel):
     feedback_tags: list[str] = Field(default_factory=list)
     review_note: str = ""
     created_at: str | None = None
+
+
+TrendingPeriod = Literal["daily", "weekly", "monthly"]
+
+
+class TrendingRepoItem(_FrozenModel):
+    """Immutable snapshot entry parsed from GitHub Trending HTML."""
+
+    period: TrendingPeriod
+    rank: int = Field(ge=1)
+    repo_id: str
+    url: str
+    description: str = ""
+    language: str = "Unknown"
+    stars: int = Field(default=0, ge=0)
+    forks: int = Field(default=0, ge=0)
+    stars_delta: int = Field(default=0, ge=0)
+    fetched_at: str = ""

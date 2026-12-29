@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +20,8 @@ from git_my_parts.models import (
     QuotaUsage,
     RubricScores,
     StaticMetrics,
+    TrendingPeriod,
+    TrendingRepoItem,
     get_official_brand_owners,
     get_org_tier_owners,
 )
@@ -1382,6 +1384,120 @@ class CatalogDB:
                 if old_file != snapshot_path and old_file.stat().st_mtime < cutoff:
                     old_file.unlink(missing_ok=True)
         return snapshot_path
+
+    def replace_trending_snapshot(
+        self,
+        period: TrendingPeriod,
+        items: Sequence[TrendingRepoItem],
+        *,
+        fetched_at: str | None = None,
+    ) -> int:
+        """Atomically replace cached GitHub Trending items for a period; keep cache if empty."""
+        if not items:
+            return 0
+        stamp = fetched_at or datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        with self.write_tx() as conn:
+            conn.execute("DELETE FROM github_trending_cache WHERE period = ?", (period,))
+            conn.executemany(
+                """
+                INSERT INTO github_trending_cache (
+                    period, rank, repo_id, url, description, language,
+                    stars, forks, stars_delta, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        period,
+                        item.rank,
+                        item.repo_id,
+                        item.url,
+                        item.description,
+                        item.language or "Unknown",
+                        max(0, item.stars),
+                        max(0, item.forks),
+                        max(0, item.stars_delta),
+                        stamp,
+                    )
+                    for item in items
+                ],
+            )
+        return len(items)
+
+    def list_trending_snapshot(
+        self,
+        period: TrendingPeriod,
+    ) -> tuple[list[TrendingRepoItem], str]:
+        """Return cached GitHub Trending items ordered by rank plus latest fetched_at."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT period, rank, repo_id, url, description, language,
+                       stars, forks, stars_delta, fetched_at
+                FROM github_trending_cache
+                WHERE period = ?
+                ORDER BY rank ASC
+                """,
+                (period,),
+            ).fetchall()
+        items = [
+            TrendingRepoItem(
+                period=row["period"],
+                rank=int(row["rank"]),
+                repo_id=str(row["repo_id"]),
+                url=str(row["url"]),
+                description=str(row["description"] or ""),
+                language=str(row["language"] or "Unknown"),
+                stars=int(row["stars"] or 0),
+                forks=int(row["forks"] or 0),
+                stars_delta=int(row["stars_delta"] or 0),
+                fetched_at=str(row["fetched_at"] or ""),
+            )
+            for row in rows
+        ]
+        latest = items[0].fetched_at if items else ""
+        return items, latest
+
+    def get_parts_by_repo_ids(self, repo_ids: Sequence[str]) -> dict[str, PartRecord]:
+        """Batch-load PartRecords by repo_id (case-insensitive) keyed by lowercase repo_id."""
+        cleaned = list({rid.strip().lower() for rid in repo_ids if rid and rid.strip()})
+        if not cleaned:
+            return {}
+        placeholders = ", ".join("?" for _ in cleaned)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM parts_catalog WHERE LOWER(repo_id) IN ({placeholders})",
+                cleaned,
+            ).fetchall()
+        return {str(row["repo_id"]).lower(): _row_to_part(row) for row in rows}
+
+    def list_catalog_digest(
+        self,
+        *,
+        days: int,
+        component_type: str | None = None,
+        limit: int = 30,
+    ) -> list[PartRecord]:
+        """List ANALYZED parts created within the past N days ranked by score and stars."""
+        safe_days = max(1, int(days))
+        safe_limit = max(1, min(200, int(limit)))
+        clauses = ["status = 'ANALYZED'", "created_at >= datetime('now', ?)"]
+        params: list[object] = [f"-{safe_days} days"]
+        if component_type:
+            clauses.append("component_type = ?")
+            params.append(component_type)
+        params.append(safe_limit)
+        where_sql = " AND ".join(clauses)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM parts_catalog
+                WHERE {where_sql}
+                ORDER BY total_score DESC, stars DESC, created_at DESC, LOWER(repo_id) ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [_row_to_part(row) for row in rows]
 
 
 def _row_to_part(row: sqlite3.Row) -> PartRecord:

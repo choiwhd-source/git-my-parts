@@ -241,6 +241,28 @@ CREATE TABLE IF NOT EXISTS part_reviews (
 CREATE INDEX IF NOT EXISTS idx_reviews_repo_id ON part_reviews(repo_id, id DESC);
 ```
 
+### 2.6 GitHub Trending 스냅샷 캐시 테이블 (`github_trending_cache`)
+GitHub 공식 Trending(`daily`/`weekly`/`monthly`) 파싱 결과를 기간별 원자적 스냅샷으로 저장한다. 파싱 실패나 빈 응답 시 기존 스냅샷을 보존해 `/trends` 페이지의 무중단 폴백을 보장한다.
+
+```sql
+CREATE TABLE IF NOT EXISTS github_trending_cache (
+    period TEXT NOT NULL CHECK(period IN ('daily', 'weekly', 'monthly')),
+    rank INTEGER NOT NULL CHECK(rank >= 1),
+    repo_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    language TEXT DEFAULT 'Unknown',
+    stars INTEGER DEFAULT 0,
+    forks INTEGER DEFAULT 0,
+    stars_delta INTEGER DEFAULT 0,
+    fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (period, rank)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trending_cache_period_repo
+    ON github_trending_cache(period, LOWER(repo_id));
+```
+
 ---
 
 ## 3. 3단 하이브리드 검색 및 목적별 동적 리랭킹 알고리즘

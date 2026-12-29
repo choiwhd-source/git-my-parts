@@ -5,10 +5,13 @@ import hmac
 import logging
 import math
 import re
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
+import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -20,6 +23,12 @@ from git_my_parts.collector.feeds import (
     FeedSource,
     parse_curated_feeds_config,
     serialize_curated_feeds_config,
+)
+from git_my_parts.collector.github_trending import (
+    TRENDING_CACHE_TTL_HOURS,
+    GitHubTrendingCollector,
+    is_interest_trending_item,
+    load_interest_filter_keywords,
 )
 from git_my_parts.collector.trending import GitHubRateLimitError
 from git_my_parts.config import get_settings
@@ -43,6 +52,7 @@ from git_my_parts.models import (
     PartReview,
     PartStatus,
     ScoringPolicy,
+    TrendingPeriod,
     classify_org_tier,
     derive_taxonomy_l1,
     normalize_official_brand,
@@ -150,6 +160,49 @@ def get_display_status(part: PartRecord) -> str:
     if part.status == "SKIPPED" and (part.drop_reason or "").strip() in _USER_EXCLUDED_REASONS:
         return "EXCLUDED"
     return part.status
+
+
+def _safe_next_url(next_url: str, default: str) -> str:
+    clean = next_url.strip()
+    if clean.startswith("/") and not clean.startswith("//"):
+        return clean
+    return default
+
+
+def _is_trending_cache_stale(fetched_at: str) -> bool:
+    if not fetched_at:
+        return True
+    try:
+        dt = datetime.strptime(fetched_at[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    age_hours = (datetime.now(UTC) - dt).total_seconds() / 3600.0
+    return age_hours >= TRENDING_CACHE_TTL_HOURS
+
+
+def _normalize_trending_period(raw: str) -> TrendingPeriod:
+    if raw == "weekly":
+        return "weekly"
+    if raw == "monthly":
+        return "monthly"
+    return "daily"
+
+
+_PERIOD_LABELS: dict[TrendingPeriod, str] = {
+    "daily": "today",
+    "weekly": "this week",
+    "monthly": "this month",
+}
+_PERIOD_KO_LABELS: dict[TrendingPeriod, str] = {
+    "daily": "일간 (Daily)",
+    "weekly": "주간 (Weekly)",
+    "monthly": "월간 (Monthly)",
+}
+_PERIOD_DAYS: dict[TrendingPeriod, int] = {
+    "daily": 1,
+    "weekly": 7,
+    "monthly": 30,
+}
 
 
 def _tokens_match(provided: str, expected: str) -> bool:
@@ -349,6 +402,7 @@ def create_web_app(
     bearer_token: str | None = None,
     max_concurrent_analyses: int = DEFAULT_MAX_CONCURRENT_ANALYSES,
     analyze_timeout_seconds: float = DEFAULT_ANALYZE_TIMEOUT_SECONDS,
+    trending_transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build the unified FastAPI + FastMCP ASGI application."""
     settings = get_settings()
@@ -726,8 +780,209 @@ def create_web_app(
             },
         )
 
+    @app.get("/trends", response_class=HTMLResponse)
+    async def trends_page(
+        request: Request,
+        view: str = "github",
+        period: str = "daily",
+        match: str = "all",
+        lang: str = "",
+        interest: str = "",
+        error: str = "",
+    ) -> Response:
+        safe_view = "catalog" if view == "catalog" else "github"
+        safe_period = _normalize_trending_period(period)
+        safe_match = match if match in {"all", "matched", "unmatched"} else "all"
+        safe_lang = lang.strip()
+        safe_interest = interest == "1"
+        warning = ""
+        fetched_at = ""
+        period_label = _PERIOD_LABELS[safe_period]
+        period_ko = _PERIOD_KO_LABELS[safe_period]
+        digest_days = _PERIOD_DAYS[safe_period]
+
+        collector = GitHubTrendingCollector(db=db, transport=trending_transport)
+        cards: list[dict[str, Any]] = []
+        top_languages: list[tuple[str, int]] = []
+        total_items = 0
+        matched_count = 0
+        interest_count = 0
+
+        if safe_view == "github":
+            items, fetched_at = db.list_trending_snapshot(safe_period)
+            if not items or _is_trending_cache_stale(fetched_at):
+                try:
+                    fresh = await collector.fetch_period(safe_period)
+                    if fresh:
+                        items, fetched_at = db.list_trending_snapshot(safe_period)
+                    elif not items:
+                        warning = (
+                            "GitHub Trending 데이터를 파싱하지 못했습니다. "
+                            "잠시 후 다시 시도해 주세요."
+                        )
+                except Exception as exc:
+                    if items:
+                        warning = f"실시간 갱신에 실패하여 이전 캐시를 표시합니다. ({exc})"
+                    else:
+                        warning = f"GitHub Trending을 불러오지 못했습니다. ({exc})"
+
+            total_items = len(items)
+            parts_map = db.get_parts_by_repo_ids([it.repo_id for it in items])
+            interest_kws, blocked_kws = load_interest_filter_keywords(db)
+            lang_counter: Counter[str] = Counter()
+            md_lines = [f"# GitHub Trending — {period_ko}", ""]
+            if fetched_at:
+                md_lines.append(f"_기준 시각 (UTC): {fetched_at}_")
+                md_lines.append("")
+
+            for item in items:
+                if item.language and item.language != "Unknown":
+                    lang_counter[item.language] += 1
+                part = parts_map.get(item.repo_id.lower())
+                is_matched = part is not None
+                if is_matched:
+                    matched_count += 1
+                is_interest = is_interest_trending_item(item, interest_kws, blocked_kws)
+                if is_interest:
+                    interest_count += 1
+                if safe_interest and not is_interest:
+                    continue
+                if safe_match == "matched" and not is_matched:
+                    continue
+                if safe_match == "unmatched" and is_matched:
+                    continue
+                if safe_lang and item.language.lower() != safe_lang.lower():
+                    continue
+                org_tier, org_brand = classify_org_tier(item.repo_id)
+                cards.append(
+                    {
+                        "rank": item.rank,
+                        "repo_id": item.repo_id,
+                        "url": item.url,
+                        "description": item.description,
+                        "language": item.language,
+                        "stars": item.stars,
+                        "forks": item.forks,
+                        "stars_delta": item.stars_delta,
+                        "part": part,
+                        "is_interest": is_interest,
+                        "org_tier": org_tier,
+                        "org_brand": org_brand,
+                    }
+                )
+                delta_txt = f"+{item.stars_delta:,}★ {period_label}" if item.stars_delta else ""
+                summary_txt = (
+                    part.one_line_pitch
+                    if part and part.one_line_pitch
+                    else (item.description or "")
+                )
+                md_lines.append(
+                    f"{item.rank}. [{item.repo_id}]({item.url}) "
+                    f"(★ {item.stars:,}{', ' + delta_txt if delta_txt else ''})"
+                )
+                if summary_txt:
+                    md_lines.append(f"   - {summary_txt}")
+            top_languages = lang_counter.most_common(6)
+            digest_markdown = "\n".join(md_lines)
+        else:
+            digest_parts = db.list_catalog_digest(days=digest_days, limit=30)
+            total_items = len(digest_parts)
+            matched_count = total_items
+            md_lines = [f"# 내 수집 다이제스트 — 최근 {digest_days}일", ""]
+            for idx, part in enumerate(digest_parts, start=1):
+                org_tier, org_brand = classify_org_tier(part.repo_id)
+                cards.append(
+                    {
+                        "rank": idx,
+                        "repo_id": part.repo_id,
+                        "url": part.url,
+                        "description": "",
+                        "language": part.static_metrics.main_language,
+                        "stars": part.static_metrics.stars,
+                        "forks": part.static_metrics.forks,
+                        "stars_delta": 0,
+                        "part": part,
+                        "org_tier": org_tier,
+                        "org_brand": org_brand,
+                    }
+                )
+                md_lines.append(
+                    f"{idx}. [{part.repo_id}]({part.url}) "
+                    f"(점수 {part.scores.total_score:.2f}, ★ {part.static_metrics.stars:,})"
+                )
+                if part.one_line_pitch:
+                    md_lines.append(f"   - {part.one_line_pitch}")
+            digest_markdown = "\n".join(md_lines)
+
+        def trends_url(**overrides: str) -> str:
+            params: dict[str, str] = {
+                "view": safe_view,
+                "period": safe_period,
+            }
+            if safe_view == "github":
+                if safe_match != "all":
+                    params["match"] = safe_match
+                if safe_lang:
+                    params["lang"] = safe_lang
+                if safe_interest:
+                    params["interest"] = "1"
+            for k, v in overrides.items():
+                if v:
+                    params[k] = v
+                else:
+                    params.pop(k, None)
+            if params.get("view") == "catalog":
+                params.pop("match", None)
+                params.pop("lang", None)
+                params.pop("interest", None)
+            return "/trends?" + urlencode(params)
+
+        return templates.TemplateResponse(
+            request,
+            "trends.html",
+            {
+                "view": safe_view,
+                "period": safe_period,
+                "period_label": period_label,
+                "period_ko": period_ko,
+                "digest_days": digest_days,
+                "match": safe_match,
+                "lang": safe_lang,
+                "interest": safe_interest,
+                "interest_count": interest_count,
+                "cards": cards,
+                "total_items": total_items,
+                "matched_count": matched_count,
+                "unmatched_count": max(0, total_items - matched_count),
+                "fetched_at": fetched_at,
+                "top_languages": top_languages,
+                "warning": warning,
+                "error": error,
+                "digest_markdown": digest_markdown,
+                "current_url": trends_url(),
+                "trends_url": trends_url,
+            },
+        )
+
+    @app.post("/trends/refresh")
+    async def trends_refresh(period: str = Form("daily")) -> Response:
+        safe_period = _normalize_trending_period(period)
+        collector = GitHubTrendingCollector(db=db, transport=trending_transport)
+        counts = await collector.refresh_all()
+        if counts.get(safe_period, 0) == 0:
+            msg = quote(f"{_PERIOD_KO_LABELS[safe_period]} 갱신에 실패하여 기존 캐시를 유지합니다.")
+            return RedirectResponse(
+                url=f"/trends?period={safe_period}&error={msg}",
+                status_code=303,
+            )
+        return RedirectResponse(url=f"/trends?period={safe_period}", status_code=303)
+
     @app.post("/manual")
-    async def add_manual(url: str = Form(...), analyze_now: str = Form("")) -> Response:
+    async def add_manual(
+        url: str = Form(...),
+        analyze_now: str = Form(""),
+        next_url: str = Form(""),
+    ) -> Response:
         raw = url.strip()
         if raw and "://" not in raw and "/" not in raw:
             return RedirectResponse(url=f"/?q={quote(raw)}", status_code=303)
@@ -743,8 +998,12 @@ def create_web_app(
             notice = "manual_reanalyzed"
         else:
             notice = "manual_new"
+        target = _safe_next_url(
+            next_url,
+            f"/parts/{result['repo_id']}?notice={notice}",
+        )
         return RedirectResponse(
-            url=f"/parts/{result['repo_id']}?notice={notice}",
+            url=target,
             status_code=303,
         )
 

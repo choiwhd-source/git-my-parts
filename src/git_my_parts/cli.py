@@ -18,6 +18,7 @@ from git_my_parts.collector.community import CommunityCollector
 from git_my_parts.collector.diagnostics import parse_github_repo_id
 from git_my_parts.collector.evergreen import AwesomeSeedHarvester, EvergreenCollector
 from git_my_parts.collector.feeds import CuratedFeedCollector
+from git_my_parts.collector.github_trending import GitHubTrendingCollector
 from git_my_parts.collector.migration import migrate_vault_seed
 from git_my_parts.collector.trending import TrendCollector
 from git_my_parts.config import get_settings
@@ -69,7 +70,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     crawl_parser.add_argument(
         "--track",
-        choices=["trend", "evergreen", "community", "feeds", "seeds", "all"],
+        choices=[
+            "trend",
+            "evergreen",
+            "community",
+            "feeds",
+            "seeds",
+            "github_trending",
+            "all",
+        ],
         default="all",
         help="Collection track to execute",
     )
@@ -227,6 +236,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             result["seeds"] = asyncio.run(
                 harvester.harvest_active_seeds(per_seed_limit=3, total_limit=s_limit)
             )
+        if args.track in {"github_trending", "all"}:
+            g_col = GitHubTrendingCollector(db=db)
+            g_limit = min(args.limit, 10) if args.track == "all" else args.limit
+            try:
+                result["github_trending"] = asyncio.run(g_col.collect(limit=g_limit))
+            except Exception as exc:
+                print(f"WARNING: github_trending crawl failed: {exc}", file=sys.stderr)
+                result["github_trending"] = []
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
