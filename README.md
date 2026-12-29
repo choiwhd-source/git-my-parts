@@ -13,7 +13,7 @@ A personal component catalog system that automatically collects and scores GitHu
 1. **3-Track Collection (`Track 1~3`):** Collects trending, evergreen, and manually submitted repositories within the last 180 days using verified star thresholds (`default ≥ 2,000★`, `specialized ≥ 1,000★`)
 2. **Zero-Token Preprocessing + Gemini Qualitative Scoring:** Python computes Git Trees compression, README diet, dependency weight, and 3.5 fact metrics at zero LLM tokens, while `gemini-decision-1` + a 4-tier fallback chain handles practical value, taxonomy, and 3.5 qualitative rubric metrics
 3. **Single-SQLite Hybrid Search:** `WAL` mode + `FTS5` (BM25 keyword) + `gemini-embedding-001` Float32 vectors + 7-dimension rubric + real-usage ratings (`ADOPTED` boost / `DROPPED` penalty)
-4. **Remote Streamable HTTP MCP & Web Admin Console:** Runs 24/7 on an Oracle Cloud 1GB VPS and connects to external project IDEs via `/mcp/`
+4. **Remote Streamable HTTP MCP & Web Admin Console:** Runs 24/7 on an Oracle Cloud 1GB VPS, connects to external project IDEs via `/mcp/`, and provides a `/trends` feed combining daily/weekly/monthly GitHub Trending with catalog matching and interest-topic filtering
 
 ---
 

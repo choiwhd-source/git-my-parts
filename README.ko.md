@@ -13,7 +13,7 @@ GitHub 오픈소스 코드·프롬프트·스킬·기획/설계 템플릿을 자
 1. **3-Track 수집 (`Track 1~3`):** 최근 180일 이내 검증된 스타 기준(`기본 ≥ 2,000★`, `특화 ≥ 1,000★`) 트렌드·명작(에버그린)·수동 URL 저장소 수집
 2. **0토큰 전처리 + Gemini 정성 채점:** Git Trees 압축, README 다이어트, 의존성 무게·팩트 지표(3.5개)는 Python이 0토큰으로 계산하고, 실무 가치·분류·정성 루브릭(3.5개)은 `gemini-decision-1` + 4단계 폴백 체인이 처리
 3. **단일 SQLite 하이브리드 검색:** `WAL` 모드 + `FTS5`(BM25 키워드) + `gemini-embedding-001` Float32 벡터 + 7대 루브릭 + 실사용 평점(`ADOPTED` 가산 / `DROPPED` 감산)
-4. **원격 Streamable HTTP MCP & 웹 관리 콘솔:** Oracle Cloud 1GB VPS에서 상시 운영하며, 외부 프로젝트 IDE에서 `/mcp/`로 즉시 연결
+4. **원격 Streamable HTTP MCP & 웹 관리 콘솔:** Oracle Cloud 1GB VPS에서 상시 운영하며, 외부 프로젝트 IDE에서 `/mcp/`로 즉시 연결하고 `/trends` 페이지에서 GitHub 일간·주간·월간 Trending과 내 카탈로그 매칭·관심 주제 필터 피드를 제공
 
 ---
 
