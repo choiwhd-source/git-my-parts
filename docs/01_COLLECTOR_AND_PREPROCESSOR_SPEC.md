@@ -164,6 +164,8 @@
    - 노이즈 제거 후 남은 유효 후보 파일이 **총 1~3개 이하**인 소형 프로젝트는 `Decision 1`에게 파일 선택 Choice 질문을 던지지 않고, Python이 확장자 및 경로 키워드에 따라 즉시 `core_code_paths`, `core_prompt_paths`, `core_spec_paths`로 자동 확정한다.
 5. **초대형 모노레포 `truncated: true` 폴백:**
    - Git Trees API 응답이 `"truncated": true`를 반환할 경우, 비재귀 루트 트리 조회 후 핵심 디렉터리(`src/`, `lib/`, `pkg/`, `prompts/`, `specs/`, `templates/`, `docs/`, `.cursor/`, `.claude/`)만 1~2뎁스 선택적 조회하여 250개 후보를 구성한다.
+6. **이전·이름 변경 저장소 리다이렉트 추종(301/302):**
+   - GitHub API 조회 클라이언트에 `follow_redirects=True, max_redirects=5` 상한을 적용하고, 메타데이터 응답의 `full_name`을 정규화된 `canonical_repo_id`로 추출해 후속 Git Trees·README·매니페스트·`SKILL.md` 조회에 사용한다(기존 DB PK `repo_id`는 유지).
 
 ### 3.3 의존성 무게(Dependency Weight) 정적 추출
 - 루트 디렉토리의 매니페스트 파일 1개만 Raw API로 조회:
