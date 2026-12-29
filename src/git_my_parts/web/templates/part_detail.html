@@ -29,6 +29,14 @@
 <div class="panel" style="border-color:var(--ok);color:var(--ok);">
   <strong>AI 전체 채점 및 요약·임베딩 생성이 완료되었습니다.</strong>
 </div>
+{% elif notice == "resummarized" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>AI 요약·임베딩 재생성이 완료되었습니다.</strong>
+</div>
+{% elif notice == "repo_unavailable" %}
+<div class="panel" style="border-color:var(--warn);color:var(--warn);">
+  <strong>GitHub 저장소가 삭제·비공개 전환되었거나 리다이렉트할 수 없습니다.</strong> 기존 요약은 보존되었으며 필요 시 영구 제외 또는 삭제를 진행해 주세요.
+</div>
 {% elif notice == "timeout" %}
 <div class="panel" style="border-color:var(--bad);color:var(--bad);">
   <strong>AI 분석 시간이 초과되었습니다.</strong> 외부 AI API 응답 지연으로 중단되었으니 잠시 후 다시 시도해 주세요.
@@ -284,7 +292,7 @@
 
   <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center;">
     <a href="/" class="badge" style="padding:8px 14px;">목록으로</a>
-    <form method="post" action="/parts/{{ part.repo_id }}/resummarize">
+    <form id="resummarize-form" method="post" action="/parts/{{ part.repo_id }}/resummarize" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='AI 요약 재생성 중...';">
       <button type="submit" class="secondary">AI 요약 재생성</button>
     </form>
     {% if part.status != "SKIPPED" %}
@@ -388,6 +396,14 @@ window.addEventListener("pageshow", function () {
     if (abtn) {
       abtn.disabled = false;
       abtn.textContent = "지금 AI 전체 분석 실행";
+    }
+  }
+  var rform = document.getElementById("resummarize-form");
+  if (rform) {
+    var rbtn = rform.querySelector("button[type=submit]");
+    if (rbtn) {
+      rbtn.disabled = false;
+      rbtn.textContent = "AI 요약 재생성";
     }
   }
 });

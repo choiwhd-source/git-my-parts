@@ -54,7 +54,12 @@ class GitHubApiMetadataFetcher:
         headers = {"User-Agent": "git-my-parts-mcp"}
         if self.github_token:
             headers["Authorization"] = f"Bearer {self.github_token}"
-        async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            headers=headers,
+            follow_redirects=True,
+            max_redirects=5,
+        ) as client:
             resp = await client.get(f"https://api.github.com/repos/{repo_id}")
             resp.raise_for_status()
             data = resp.json()

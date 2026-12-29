@@ -1363,8 +1363,19 @@ def create_web_app(
         db.delete_blocked_keyword(keyword)
         return RedirectResponse(url="/settings?tab=keywords", status_code=303)
 
+    def _is_repo_unavailable_error(exc: Exception) -> bool:
+        if isinstance(exc, httpx.TooManyRedirects):
+            return True
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code in {301, 302, 307, 308, 404, 410, 451}
+        return False
+
     @app.get("/parts/{repo_id:path}/analyze")
     async def part_analyze_get(repo_id: str) -> Response:
+        return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+
+    @app.get("/parts/{repo_id:path}/resummarize")
+    async def part_resummarize_get(repo_id: str) -> Response:
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
     @app.get("/parts/{repo_id:path}", response_class=HTMLResponse)
@@ -1521,17 +1532,63 @@ def create_web_app(
         )
         db.upsert_part(promoted)
         if service.manual_analyzer is not None and hasattr(service.manual_analyzer, "resummarize"):
-            await service.manual_analyzer.resummarize(repo_id)
-            db.mark_manual_summarized(repo_id)
+            try:
+                async with analyze_semaphore:
+                    await asyncio.wait_for(
+                        service.manual_analyzer.resummarize(repo_id),
+                        timeout=effective_timeout,
+                    )
+                db.mark_manual_summarized(repo_id)
+            except TimeoutError:
+                return RedirectResponse(url=f"/parts/{repo_id}?notice=timeout", status_code=303)
+            except GitHubRateLimitError as exc:
+                logger.warning("Rescue resummarize rate-limited for repo=%s: %s", repo_id, exc)
+                return RedirectResponse(
+                    url=f"/parts/{repo_id}?notice=rate_limited", status_code=303
+                )
+            except Exception as exc:
+                if _is_repo_unavailable_error(exc):
+                    logger.warning("Rescue resummarize unavailable for repo=%s: %s", repo_id, exc)
+                    return RedirectResponse(
+                        url=f"/parts/{repo_id}?notice=repo_unavailable", status_code=303
+                    )
+                logger.exception("Rescue resummarize failed for repo=%s", repo_id)
+                return RedirectResponse(url=f"/parts/{repo_id}?notice=error", status_code=303)
         return RedirectResponse(url=f"/parts/{repo_id}?notice=rescued", status_code=303)
 
     @app.post("/parts/{repo_id:path}/resummarize")
     async def part_resummarize(repo_id: str) -> Response:
         if service.manual_analyzer is None or not hasattr(service.manual_analyzer, "resummarize"):
             raise HTTPException(status_code=501, detail="Resummarize requires GEMINI_API_KEY")
-        await service.manual_analyzer.resummarize(repo_id)
-        db.mark_manual_summarized(repo_id)
-        return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
+        if db.get_part(repo_id) is None:
+            raise HTTPException(status_code=404, detail="Part not found")
+        if repo_id in in_flight_repos:
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=in_progress", status_code=303)
+
+        in_flight_repos.add(repo_id)
+        try:
+            async with analyze_semaphore:
+                await asyncio.wait_for(
+                    service.manual_analyzer.resummarize(repo_id),
+                    timeout=effective_timeout,
+                )
+            db.mark_manual_summarized(repo_id)
+        except TimeoutError:
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=timeout", status_code=303)
+        except GitHubRateLimitError as exc:
+            logger.warning("Resummarize rate-limited for repo=%s: %s", repo_id, exc)
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=rate_limited", status_code=303)
+        except Exception as exc:
+            if _is_repo_unavailable_error(exc):
+                logger.warning("Resummarize unavailable for repo=%s: %s", repo_id, exc)
+                return RedirectResponse(
+                    url=f"/parts/{repo_id}?notice=repo_unavailable", status_code=303
+                )
+            logger.exception("Resummarize failed for repo=%s", repo_id)
+            return RedirectResponse(url=f"/parts/{repo_id}?notice=error", status_code=303)
+        finally:
+            in_flight_repos.discard(repo_id)
+        return RedirectResponse(url=f"/parts/{repo_id}?notice=resummarized", status_code=303)
 
     @app.post("/parts/{repo_id:path}/exclude")
     async def part_exclude(repo_id: str) -> Response:

@@ -236,14 +236,15 @@ async def _fetch_lightweight_github_facts(
         )
     meta_resp.raise_for_status()
     meta = meta_resp.json()
+    canonical_repo_id = str(meta.get("full_name") or repo_id)
     branch = str(meta.get("default_branch", "main"))
 
     tree_resp = await client.get(
-        f"https://api.github.com/repos/{repo_id}/git/trees/{branch}?recursive=1"
+        f"https://api.github.com/repos/{canonical_repo_id}/git/trees/{branch}?recursive=1"
     )
     if is_github_rate_limit_response(tree_resp):
         raise GitHubRateLimitError(
-            f"GitHub Trees API rate limit exceeded for {repo_id}",
+            f"GitHub Trees API rate limit exceeded for {canonical_repo_id}",
             retry_after_seconds=compute_rate_limit_wait_seconds(tree_resp),
         )
     commit_sha = branch
@@ -258,7 +259,7 @@ async def _fetch_lightweight_github_facts(
         ]
         if tree_data.get("truncated") and not raw_paths:
             root_resp = await client.get(
-                f"https://api.github.com/repos/{repo_id}/git/trees/{branch}"
+                f"https://api.github.com/repos/{canonical_repo_id}/git/trees/{branch}"
             )
             if root_resp.status_code == 200:
                 raw_paths = [
@@ -267,7 +268,7 @@ async def _fetch_lightweight_github_facts(
                     if item.get("type") == "blob"
                 ]
 
-    manifests = await fetch_manifests(client, repo_id, branch, raw_paths)
+    manifests = await fetch_manifests(client, canonical_repo_id, branch, raw_paths)
 
     return {
         "meta": meta,
@@ -324,7 +325,12 @@ async def rescore_analyzed_facts(
         headers = {"User-Agent": "git-my-parts-rescore"}
         if github_token:
             headers["Authorization"] = f"Bearer {github_token}"
-        client = httpx.AsyncClient(timeout=15.0, headers=headers)
+        client = httpx.AsyncClient(
+            timeout=15.0,
+            headers=headers,
+            follow_redirects=True,
+            max_redirects=5,
+        )
 
     try:
         for row in rows:

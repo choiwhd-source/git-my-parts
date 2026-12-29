@@ -1915,3 +1915,119 @@ def test_cli_serve_fail_closed_on_non_loopback_without_token(
     assert calls[1]["host"] == "0.0.0.0"
     assert calls[1]["proxy_headers"] is True
     assert calls[1]["forwarded_allow_ips"] == "127.0.0.1,::1"
+
+
+def test_web_resummarize_and_rescue_handle_redirect_and_errors(tmp_path: Path) -> None:
+    import httpx
+
+    from git_my_parts.collector.trending import GitHubRateLimitError
+
+    db = _seed_db(tmp_path)
+    db.upsert_part(
+        PartRecord(
+            repo_id="gumyr/build123d",
+            url="https://github.com/gumyr/build123d",
+            status="ANALYZED",
+            one_line_pitch="Existing pitch",
+            scores=RubricScores(total_score=3.5),
+        )
+    )
+    db.upsert_part(
+        PartRecord(
+            repo_id="o/rescue-fail",
+            url="https://github.com/o/rescue-fail",
+            status="SKIPPED",
+            drop_stage="STAGE_3_DECISION",
+            drop_reason="low_value",
+            scores=RubricScores(total_score=2.5),
+        )
+    )
+
+    state: dict[str, Exception | None] = {"exc": None}
+
+    class ConfigurableAnalyzer:
+        async def resummarize(self, repo_id: str) -> PartRecord:
+            if state["exc"] is not None:
+                raise state["exc"]
+            cur = db.get_part(repo_id)
+            assert cur is not None
+            return cur
+
+    service = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=ConfigurableAnalyzer(),
+    )
+    app = create_web_app(db=db, service=service, bearer_token="secret123")
+    headers = {"Authorization": "Bearer secret123"}
+
+    with TestClient(app) as client:
+        # GET /resummarize redirects safely to detail page
+        get_resp = client.get(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert get_resp.status_code == 303
+        assert get_resp.headers["location"] == "/parts/gumyr/build123d"
+
+        # Missing part returns 404
+        missing_resp = client.post(
+            "/parts/no/such-repo/resummarize", headers=headers, follow_redirects=False
+        )
+        assert missing_resp.status_code == 404
+
+        # 404 HTTPStatusError -> repo_unavailable
+        req = httpx.Request("GET", "https://api.github.com/repos/gumyr/build123d")
+        state["exc"] = httpx.HTTPStatusError(
+            "Not Found", request=req, response=httpx.Response(404, request=req)
+        )
+        r_404 = client.post(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r_404.status_code == 303
+        assert r_404.headers["location"] == "/parts/gumyr/build123d?notice=repo_unavailable"
+
+        # TooManyRedirects -> repo_unavailable + banner renders
+        state["exc"] = httpx.TooManyRedirects("Too many redirects", request=req)
+        r_loop = client.post(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r_loop.status_code == 303
+        assert r_loop.headers["location"] == "/parts/gumyr/build123d?notice=repo_unavailable"
+        detail = client.get(r_loop.headers["location"], headers=headers)
+        assert detail.status_code == 200
+        assert "리다이렉트할 수 없습니다" in detail.text
+        assert db.get_part("gumyr/build123d").one_line_pitch == "Existing pitch"  # type: ignore[union-attr]
+
+        # TimeoutError -> timeout
+        state["exc"] = TimeoutError()
+        r_timeout = client.post(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r_timeout.status_code == 303
+        assert r_timeout.headers["location"] == "/parts/gumyr/build123d?notice=timeout"
+
+        # GitHubRateLimitError -> rate_limited
+        state["exc"] = GitHubRateLimitError("rate limited", retry_after_seconds=60)
+        r_rate = client.post(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r_rate.status_code == 303
+        assert r_rate.headers["location"] == "/parts/gumyr/build123d?notice=rate_limited"
+
+        # Unexpected RuntimeError -> error (no 500)
+        state["exc"] = RuntimeError("boom")
+        r_err = client.post(
+            "/parts/gumyr/build123d/resummarize", headers=headers, follow_redirects=False
+        )
+        assert r_err.status_code == 303
+        assert r_err.headers["location"] == "/parts/gumyr/build123d?notice=error"
+
+        # Rescue preserves ANALYZED promotion even when resummarize fails with TooManyRedirects
+        state["exc"] = httpx.TooManyRedirects("loop", request=req)
+        r_rescue = client.post(
+            "/parts/o/rescue-fail/rescue", headers=headers, follow_redirects=False
+        )
+        assert r_rescue.status_code == 303
+        assert r_rescue.headers["location"] == "/parts/o/rescue-fail?notice=repo_unavailable"
+        rescued = db.get_part("o/rescue-fail")
+        assert rescued is not None and rescued.status == "ANALYZED"

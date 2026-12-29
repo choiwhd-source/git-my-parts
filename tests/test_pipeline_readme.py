@@ -347,3 +347,79 @@ async def test_resummarize_preserves_existing_on_fallback_and_clears_provisional
     healed_lite = await pipeline.resummarize("o/lite")
     assert healed_lite.one_line_pitch == "새 한국어 요약"
     assert healed_lite.is_provisional is True
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_bundle_follows_301_redirect_and_uses_canonical_repo_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = CatalogDB(tmp_path / "pipe.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested_urls.append(url)
+        if url.endswith("/repos/gumyr/build123d"):
+            return httpx.Response(
+                301,
+                headers={"Location": "https://api.github.com/repositories/510925389"},
+            )
+        if url.endswith("/repositories/510925389"):
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "build123d/build123d",
+                    "default_branch": "main",
+                    "stargazers_count": 4361,
+                },
+            )
+        if url.endswith("/repos/build123d/build123d/git/trees/main?recursive=1"):
+            return httpx.Response(
+                200,
+                json={
+                    "sha": "deadbeef",
+                    "tree": [{"path": "README.md", "type": "blob", "size": 12}],
+                },
+            )
+        if url.endswith("/repos/build123d/build123d/readme"):
+            return httpx.Response(200, text="# build123d\nCAD library")
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def mock_client_factory(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
+    bundle = await pipeline._fetch_github_bundle("gumyr/build123d")
+    assert bundle["meta"]["full_name"] == "build123d/build123d"
+    assert bundle["commit_sha"] == "deadbeef"
+    assert "CAD library" in bundle["readme_text"]
+    assert any("/repos/build123d/build123d/git/trees/main" in u for u in requested_urls)
+    assert any("/repos/build123d/build123d/readme" in u for u in requested_urls)
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_bundle_raises_on_too_many_redirects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = CatalogDB(tmp_path / "pipe.db")
+    db.initialize()
+    pipeline = RepoPipeline(db=db, gemini_api_key="dummy-key")
+
+    def loop_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"Location": str(request.url)})
+
+    real_async_client = httpx.AsyncClient
+
+    def mock_client_factory(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(loop_handler)  # type: ignore[index]
+        return real_async_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client_factory)
+    with pytest.raises(httpx.TooManyRedirects):
+        await pipeline._fetch_github_bundle("loop/repo")

@@ -50,6 +50,7 @@ GEMINI_HTTP_TIMEOUT_MS = 30_000
 GEMINI_RETRY_ATTEMPTS = 1
 GEMINI_RETRY_INITIAL_DELAY_S = 1.0
 GEMINI_RETRY_MAX_DELAY_S = 4.0
+GITHUB_MAX_REDIRECTS = 5
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -130,7 +131,12 @@ class RepoPipeline:
         if self.github_token:
             headers["Authorization"] = f"Bearer {self.github_token}"
 
-        async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            headers=headers,
+            follow_redirects=True,
+            max_redirects=GITHUB_MAX_REDIRECTS,
+        ) as client:
             meta_resp = await client.get(f"https://api.github.com/repos/{repo_id}")
             if is_github_rate_limit_response(meta_resp):
                 raise GitHubRateLimitError(
@@ -139,14 +145,15 @@ class RepoPipeline:
                 )
             meta_resp.raise_for_status()
             meta = meta_resp.json()
+            canonical_repo_id = str(meta.get("full_name") or repo_id)
             branch = str(meta.get("default_branch", "main"))
 
             tree_resp = await client.get(
-                f"https://api.github.com/repos/{repo_id}/git/trees/{branch}?recursive=1"
+                f"https://api.github.com/repos/{canonical_repo_id}/git/trees/{branch}?recursive=1"
             )
             if is_github_rate_limit_response(tree_resp):
                 raise GitHubRateLimitError(
-                    f"GitHub Trees API rate limit exceeded for {repo_id}",
+                    f"GitHub Trees API rate limit exceeded for {canonical_repo_id}",
                     retry_after_seconds=compute_rate_limit_wait_seconds(tree_resp),
                 )
             commit_sha = branch
@@ -155,7 +162,9 @@ class RepoPipeline:
                 tree_data = tree_resp.json()
                 commit_sha = str(tree_data.get("sha", branch))
                 if tree_data.get("truncated"):
-                    entries = await self._fetch_truncated_fallback(client, repo_id, branch)
+                    entries = await self._fetch_truncated_fallback(
+                        client, canonical_repo_id, branch
+                    )
                 else:
                     entries = [
                         TreeEntry(path=item["path"], size=int(item.get("size", 0)))
@@ -165,12 +174,12 @@ class RepoPipeline:
 
             readme_text = ""
             api_readme_resp = await client.get(
-                f"https://api.github.com/repos/{repo_id}/readme",
+                f"https://api.github.com/repos/{canonical_repo_id}/readme",
                 headers={"Accept": "application/vnd.github.raw+json"},
             )
             if is_github_rate_limit_response(api_readme_resp):
                 raise GitHubRateLimitError(
-                    f"GitHub README API rate limit exceeded for {repo_id}",
+                    f"GitHub README API rate limit exceeded for {canonical_repo_id}",
                     retry_after_seconds=compute_rate_limit_wait_seconds(api_readme_resp),
                 )
             if api_readme_resp.status_code == 200 and api_readme_resp.text.strip():
@@ -178,19 +187,21 @@ class RepoPipeline:
             else:
                 for readme_name in ("README.md", "readme.md", "README.rst", "docs/README.md"):
                     r_resp = await client.get(
-                        f"https://raw.githubusercontent.com/{repo_id}/{branch}/{readme_name}"
+                        f"https://raw.githubusercontent.com/{canonical_repo_id}/{branch}/{readme_name}"
                     )
                     if r_resp.status_code == 200 and r_resp.text.strip():
                         readme_text = r_resp.text
                         break
 
-            manifests = await fetch_manifests(client, repo_id, branch, [e.path for e in entries])
+            manifests = await fetch_manifests(
+                client, canonical_repo_id, branch, [e.path for e in entries]
+            )
 
             skill_md_text = ""
             skill_md_path = pick_primary_skill_md_path([e.path for e in entries])
             if skill_md_path:
                 s_resp = await client.get(
-                    f"https://raw.githubusercontent.com/{repo_id}/{branch}/{skill_md_path}"
+                    f"https://raw.githubusercontent.com/{canonical_repo_id}/{branch}/{skill_md_path}"
                 )
                 if s_resp.status_code == 200:
                     skill_md_text = s_resp.text

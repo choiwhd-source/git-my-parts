@@ -144,6 +144,8 @@ class CodeFetcher:
             timeout=self.timeout_seconds,
             headers=headers,
             transport=self.transport,
+            follow_redirects=True,
+            max_redirects=5,
         ) as client:
             primary_url = f"https://raw.githubusercontent.com/{repo_id}/{default_branch}/{safe_path}"
             resp = await client.get(primary_url)
