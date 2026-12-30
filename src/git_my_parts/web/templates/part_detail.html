@@ -63,10 +63,10 @@
 <div class="panel" style="border-color:{% if part.repo_health == 'QUARANTINED' %}var(--bad){% else %}var(--warn){% endif %};">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
-      <span class="badge">{{ part.repo_health }}</span>
-      {% if part.health_reason %}<span style="font-size:0.84rem;color:var(--muted);margin-left:6px;">사유: {{ part.health_reason }}</span>{% endif %}
-      {% for flag in part.hygiene_flags %}<span class="badge" style="margin-left:6px;border-color:var(--warn);color:var(--warn);">{{ flag }}</span>{% endfor %}
-      {% if part.needs_reanalysis %}<span class="badge" style="margin-left:6px;border-color:var(--accent);color:var(--accent);">재분석 대기</span>{% endif %}
+      {{ hygiene_badge(part.repo_health) }}
+      {% if part.health_reason %}{{ hygiene_badge(part.health_reason) }}{% endif %}
+      {% for flag in part.hygiene_flags %}{{ hygiene_badge(flag) }}{% endfor %}
+      {% if part.needs_reanalysis %}{{ hygiene_badge("NEEDS_REANALYSIS") }}{% endif %}
       <div style="font-size:0.78rem;color:var(--muted);margin-top:4px;">
         메타 동기화: {{ part.metadata_refreshed_at[:10] if part.metadata_refreshed_at else '미확인' }}
         · AI 분석: {{ part.ai_analyzed_at[:10] if part.ai_analyzed_at else '미기록' }}

@@ -34,6 +34,13 @@ _AUTO_RESOLVED_MISS_NOTES: dict[str, str] = {
     "STAR_VELOCITY_SHORTFALL": "auto:star_gate_by_design",
 }
 
+_HYGIENE_ALL_WHERE = (
+    "repo_health != 'SUNSET' "
+    "AND (repo_health IN ('QUARANTINED', 'STALE', 'PROBATION', 'ARCHIVED') "
+    "OR hygiene_flags_json LIKE '%ZOMBIE_HYPE%' "
+    "OR needs_reanalysis = 1)"
+)
+
 
 def _sql_compact_expr(col: str) -> str:
     return f"LOWER(REPLACE(REPLACE(REPLACE(REPLACE({col}, ' ', ''), '-', ''), '_', ''), '/', ''))"
@@ -1357,7 +1364,7 @@ class CatalogDB:
         """Return bucket counts for the Hygiene Triage console."""
         with self.connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT
                     SUM(CASE WHEN repo_health = 'QUARANTINED' THEN 1 ELSE 0 END) AS quarantined,
                     SUM(CASE WHEN hygiene_flags_json LIKE '%ZOMBIE_HYPE%'
@@ -1369,22 +1376,17 @@ class CatalogDB:
                     SUM(CASE WHEN repo_health = 'SUNSET' THEN 1 ELSE 0 END) AS sunset,
                     SUM(CASE WHEN needs_reanalysis = 1
                         AND repo_health NOT IN ('SUNSET', 'QUARANTINED') THEN 1 ELSE 0 END)
-                        AS reanalysis
+                        AS reanalysis,
+                    SUM(CASE WHEN {_HYGIENE_ALL_WHERE} THEN 1 ELSE 0 END) AS "all"
                 FROM parts_catalog
                 WHERE status = 'ANALYZED'
                 """
             ).fetchone()
-        keys = ("quarantined", "zombie", "stale", "probation", "archived", "sunset", "reanalysis")
-        counts = {k: int((row[k] if row else 0) or 0) for k in keys}
-        counts["all"] = (
-            counts["quarantined"]
-            + counts["zombie"]
-            + counts["stale"]
-            + counts["probation"]
-            + counts["archived"]
-            + counts["reanalysis"]
+        keys = (
+            "quarantined", "zombie", "stale", "probation",
+            "archived", "sunset", "reanalysis", "all",
         )
-        return counts
+        return {k: int((row[k] if row else 0) or 0) for k in keys}
 
     def list_hygiene_parts(self, bucket: str = "all", limit: int = 100) -> list[PartRecord]:
         """List ANALYZED parts belonging to a specific hygiene triage bucket."""
@@ -1399,11 +1401,7 @@ class CatalogDB:
             "archived": "repo_health = 'ARCHIVED'",
             "sunset": "repo_health = 'SUNSET'",
             "reanalysis": "needs_reanalysis = 1 AND repo_health NOT IN ('SUNSET', 'QUARANTINED')",
-            "all": (
-                "(repo_health IN ('QUARANTINED', 'STALE', 'PROBATION', 'ARCHIVED') "
-                "OR hygiene_flags_json LIKE '%ZOMBIE_HYPE%' "
-                "OR needs_reanalysis = 1)"
-            ),
+            "all": _HYGIENE_ALL_WHERE,
         }
         clause = where_map.get(bucket, where_map["all"])
         with self.connect() as conn:

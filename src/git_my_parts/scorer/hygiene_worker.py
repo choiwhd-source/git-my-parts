@@ -320,11 +320,11 @@ async def run_hygiene_pass(
                 now=now,
             )
 
-            flags = [
-                f
-                for f in part.hygiene_flags
-                if f not in {"ZOMBIE_HYPE", "NO_LICENSE_BINARY", "LOW_ENGAGEMENT_RATIO"}
-            ]
+            rescanned = {"ZOMBIE_HYPE", "NO_LICENSE_BINARY", "LOW_ENGAGEMENT_RATIO"}
+            # A failed README fetch must not clear a security warning.
+            if readme_raw:
+                rescanned.add("README_HIDDEN_UNICODE")
+            flags = [f for f in part.hygiene_flags if f not in rescanned]
             for mf in sec.medium_flags:
                 if mf not in flags:
                     flags.append(mf)

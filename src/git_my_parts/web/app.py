@@ -162,6 +162,45 @@ def get_display_status(part: PartRecord) -> str:
     return part.status
 
 
+# code -> (label, CSS color variable, tooltip). Keys are case-sensitive: health vs reason.
+_HYGIENE_LABELS: dict[str, tuple[str, str, str]] = {
+    "ACTIVE": ("정상", "ok", "검색에 정상 노출"),
+    "STALE": ("노후화", "warn", "메타 90일 초과, 코드 365일 미커밋 또는 보호 레포 접근 불가"),
+    "PROBATION": ("신생 관찰", "accent", "생성 30일 미만 관찰 대상"),
+    "ARCHIVED": ("아카이브", "muted", "GitHub 아카이브 저장소"),
+    "SUNSET": ("퇴출", "muted", "검색에서 제외"),
+    "QUARANTINED": ("보안 격리", "bad", "보안 위험으로 격리"),
+    "security_high": ("보안 고위험", "bad", "보안 스캔 HIGH 감지"),
+    "manual_keep": ("수동 예외 승인", "muted", "사용자가 KEEP 처리"),
+    "manual_sunset": ("수동 퇴출", "muted", "사용자가 일괄 퇴출"),
+    "manual_unquarantine": ("수동 격리 해제", "muted", "사용자가 격리 해제"),
+    "http_404": ("삭제·비공개(404)", "warn", "GitHub에서 찾을 수 없음"),
+    "http_451_dmca": ("DMCA 차단(451)", "warn", "법적 사유로 GitHub 접근 차단"),
+    "archived": ("GitHub 아카이브", "muted", "저장소 소유자가 아카이브 처리"),
+    "user_dropped_security_risk": ("사용자 제외: 보안", "bad", "리뷰에서 보안 위험으로 DROPPED"),
+    "user_dropped_broken": ("사용자 제외: 고장", "muted", "리뷰에서 동작 불가로 DROPPED"),
+    "new_repo_probation": ("생성 30일 미만", "accent", "신생 저장소 관찰 기간"),
+    "probation_graduated": ("관찰 통과", "ok", "생성 30일 경과"),
+    "metadata_stale": ("메타 장기 미갱신", "warn", "메타 동기화 90일 초과"),
+    "inactive_code_repo": ("장기 미커밋", "warn", "코드 저장소 365일 초과 미커밋"),
+    "ZOMBIE_HYPE": ("반짝 유행 의심", "warn", "초기 급등 뒤 후속 활동 없음"),
+    "CORE_PATHS_DRIFTED": ("핵심 경로 변경", "review", "핵심 파일 경로가 이동·삭제됨"),
+    "README_HIDDEN_UNICODE": ("숨은 문자", "warn", "일반 문서에서 비가시 유니코드 감지"),
+    "NO_LICENSE_BINARY": ("라이선스 없는 바이너리", "warn", "라이선스 없이 바이너리 포함"),
+    "LOW_ENGAGEMENT_RATIO": ("참여율 낮음", "warn", "star 대비 fork 비율이 낮음"),
+    "NEEDS_REANALYSIS": ("재분석 대기", "review", "내용이 바뀌어 AI 재분석 필요"),
+}
+
+
+def hygiene_badge(code: str) -> Markup:
+    """Render a health, reason, or flag code as a Korean badge with a tooltip."""
+    label, color, tip = _HYGIENE_LABELS.get(code, (code, "muted", ""))
+    return Markup(
+        '<span class="badge" style="margin-right:4px;border-color:var(--{0});'
+        'color:var(--{0});" title="{1}">{2}</span>'
+    ).format(color, f"{code}: {tip}" if tip else code, label)
+
+
 def _safe_next_url(next_url: str, default: str) -> str:
     clean = next_url.strip()
     if clean.startswith("/") and not clean.startswith("//"):
@@ -449,6 +488,7 @@ def create_web_app(
     app = FastAPI(title="git-my-parts", lifespan=mcp_app.lifespan)
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     templates.env.filters["inline_code"] = render_inline_code_html
+    templates.env.globals["hygiene_badge"] = hygiene_badge
     analyze_semaphore = asyncio.Semaphore(max(1, max_concurrent_analyses))
     in_flight_repos: set[str] = set()
     effective_timeout = max(0.01, analyze_timeout_seconds)

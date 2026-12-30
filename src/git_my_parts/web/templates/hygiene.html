@@ -21,18 +21,18 @@
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:14px;">
   {% set buckets = [
-    ("all", "전체 대상", counts.all),
-    ("quarantined", "보안 격리", counts.quarantined),
-    ("zombie", "반짝 유행", counts.zombie),
-    ("stale", "노후화", counts.stale),
-    ("probation", "신생 관찰", counts.probation),
-    ("archived", "아카이브", counts.archived),
-    ("reanalysis", "재분석 대기", counts.reanalysis),
-    ("sunset", "퇴출(SUNSET)", counts.sunset),
+    ("all", "전체 대상", counts.all, ""),
+    ("quarantined", "보안 격리", counts.quarantined, "bad"),
+    ("zombie", "반짝 유행", counts.zombie, "warn"),
+    ("stale", "노후화", counts.stale, "warn"),
+    ("probation", "신생 관찰", counts.probation, "accent"),
+    ("archived", "아카이브", counts.archived, "muted"),
+    ("reanalysis", "재분석 대기", counts.reanalysis, "review"),
+    ("sunset", "퇴출(SUNSET)", counts.sunset, "muted"),
   ] %}
-  {% for key, label, cnt in buckets %}
+  {% for key, label, cnt, color in buckets %}
   <a href="/hygiene?bucket={{ key }}" class="panel" style="text-decoration:none;margin:0;text-align:center;{% if bucket == key %}border-color:var(--accent);{% endif %}">
-    <div style="font-size:0.78rem;color:var(--muted);">{{ label }}</div>
+    <div style="font-size:0.78rem;color:var(--muted);">{% if color %}<span aria-hidden="true" style="color:var(--{{ color }});">● </span>{% endif %}{{ label }}</div>
     <div style="font-size:1.35rem;font-weight:700;margin-top:2px;">{{ cnt }}</div>
   </a>
   {% endfor %}
@@ -75,11 +75,11 @@
             <a href="/parts/{{ p.repo_id }}" style="font-weight:600;">{{ p.repo_id }}</a>
             <div style="font-size:0.76rem;color:var(--muted);">{{ p.component_type }}{% if p.is_favorite %} · ★{% endif %}{% if p.use_count > 0 %} · 사용 {{ p.use_count }}회{% endif %}</div>
           </td>
-          <td><span class="badge">{{ p.repo_health }}</span></td>
+          <td>{{ hygiene_badge(p.repo_health) }}</td>
           <td style="font-size:0.82rem;">
-            {% if p.health_reason %}<span class="badge" style="margin-right:4px;">{{ p.health_reason }}</span>{% endif %}
-            {% for flag in p.hygiene_flags %}<span class="badge" style="margin-right:4px;border-color:var(--warn);color:var(--warn);">{{ flag }}</span>{% endfor %}
-            {% if p.needs_reanalysis %}<span class="badge" style="border-color:var(--accent);color:var(--accent);">NEEDS_REANALYSIS</span>{% endif %}
+            {% if p.health_reason %}{{ hygiene_badge(p.health_reason) }}{% endif %}
+            {% for flag in p.hygiene_flags %}{{ hygiene_badge(flag) }}{% endfor %}
+            {% if p.needs_reanalysis %}{{ hygiene_badge("NEEDS_REANALYSIS") }}{% endif %}
           </td>
           <td>{{ p.static_metrics.stars }}</td>
           <td style="font-size:0.78rem;color:var(--muted);">{{ p.metadata_refreshed_at[:10] if p.metadata_refreshed_at else '미확인' }}</td>
