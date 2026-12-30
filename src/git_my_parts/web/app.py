@@ -1506,7 +1506,10 @@ def create_web_app(
 
     @app.post("/parts/{repo_id:path}/analyze")
     async def part_analyze_now(
-        request: Request, repo_id: str, next_url: str = Form("")
+        request: Request,
+        repo_id: str,
+        next_url: str = Form(""),
+        force: str = Form("0"),
     ) -> Response:
         if service.manual_analyzer is None:
             raise HTTPException(status_code=501, detail="Analyze requires GEMINI_API_KEY")
@@ -1528,7 +1531,12 @@ def create_web_app(
             return RedirectResponse(url=f"/parts/{repo_id}?notice=in_progress", status_code=303)
 
         existing = db.get_part(repo_id)
-        if existing is not None and existing.status == "ANALYZED":
+        if (
+            existing is not None
+            and existing.status == "ANALYZED"
+            and not existing.needs_reanalysis
+            and force != "1"
+        ):
             return (
                 JSONResponse(_part_analyze_payload(existing))
                 if wants_json

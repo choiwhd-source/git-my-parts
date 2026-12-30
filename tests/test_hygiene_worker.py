@@ -136,6 +136,73 @@ def test_web_hygiene_triage_and_bulk_actions(tmp_path: Path) -> None:
     assert db.get_part("acme/bad-one").repo_health == "ACTIVE"  # type: ignore[union-attr]
 
 
+def test_part_detail_reanalysis_button_and_force_analyze(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    db = CatalogDB(tmp_path / "reanalyze_ui.db")
+    db.initialize()
+    _seed_part(db, "acme/clean-one")
+    db.upsert_part(
+        PartRecord(
+            repo_id="acme/drifted-one",
+            url="https://github.com/acme/drifted-one",
+            status="ANALYZED",
+            component_type="Code_Tool",
+            taxonomy_l1="AI_Coding_Dev",
+            taxonomy_l2="ai_coding_dev.testing_debug",
+            one_line_pitch="Drifted tool",
+            static_metrics=StaticMetrics(stars=100, forks=10, main_language="Python"),
+            scores=RubricScores(total_score=4.2, confidence=0.9),
+            needs_reanalysis=True,
+            hygiene_flags=["CORE_PATHS_DRIFTED"],
+        )
+    )
+
+    called: list[str] = []
+
+    async def fake_analyze(repo_id: str, url: str) -> PartRecord:
+        called.append(repo_id)
+        existing = db.get_part(repo_id)
+        assert existing is not None
+        updated = existing.model_copy(update={"needs_reanalysis": False, "hygiene_flags": []})
+        db.upsert_part(updated)
+        return updated
+
+    from git_my_parts.extractor.code_fetcher import CodeFetcher, LocalLruCache
+    from git_my_parts.mcp_server.server import PartsMcpService
+
+    analyzer = MagicMock()
+    analyzer.analyze = AsyncMock(side_effect=fake_analyze)
+    svc = PartsMcpService(
+        db=db,
+        fetcher=CodeFetcher(cache=LocalLruCache(tmp_path / "cache")),
+        manual_analyzer=analyzer,
+    )
+    app = create_web_app(db=db, service=svc)
+    client = TestClient(app)
+
+    detail = client.get("/parts/acme/drifted-one")
+    assert detail.status_code == 200
+    assert "메타 동기화 (0토큰)" in detail.text
+    assert "지금 AI 재분석 실행" in detail.text
+
+    # Clean ANALYZED repo stays No-Op by default.
+    noop = client.post("/parts/acme/clean-one/analyze", follow_redirects=False)
+    assert noop.status_code == 303
+    assert called == []
+
+    # Drifted repo triggers AI reanalysis immediately.
+    re = client.post(
+        "/parts/acme/drifted-one/analyze",
+        data={"force": "1"},
+        follow_redirects=False,
+    )
+    assert re.status_code == 303
+    assert called == ["acme/drifted-one"]
+    updated = db.get_part("acme/drifted-one")
+    assert updated is not None and updated.needs_reanalysis is False
+
+
 @pytest.mark.asyncio
 async def test_hygiene_worker_treats_http_451_as_sunset_dmca(tmp_path: Path) -> None:
     db = CatalogDB(tmp_path / "dmca.db")
