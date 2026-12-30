@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Hygiene Triage - git-my-parts{% endblock %}
 {% block content %}
+{% macro sort_th(label, first, second, first_mark, second_mark) %}
+<th>
+  <a href="/hygiene?bucket={{ bucket }}&amp;sort={{ second if sort == first else first }}" style="color:inherit;">
+    {{ label }} {{ first_mark if sort == first else (second_mark if sort == second else '↕') }}
+  </a>
+</th>
+{% endmacro %}
 <div class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
@@ -40,6 +47,7 @@
 
 <form method="post" action="/hygiene/bulk" class="panel">
   <input type="hidden" name="bucket" value="{{ bucket }}" />
+  <input type="hidden" name="sort" value="{{ sort }}" />
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
     <select name="action" style="max-width:220px;">
       <option value="sunset">선택 항목 퇴출 (SUNSET)</option>
@@ -59,12 +67,12 @@
       <thead>
         <tr>
           <th style="width:36px;"></th>
-          <th>Repository</th>
+          {{ sort_th("Repository", "name", "name_desc", "▲", "▼") }}
           <th>Health</th>
           <th>Flags / Reason</th>
-          <th>Stars</th>
-          <th>Meta Refreshed</th>
-          <th>AI Analyzed</th>
+          {{ sort_th("Stars", "stars", "stars_asc", "▼", "▲") }}
+          {{ sort_th("Meta Refreshed", "refreshed", "refreshed_desc", "▲", "▼") }}
+          {{ sort_th("AI Analyzed", "analyzed", "analyzed_desc", "▲", "▼") }}
         </tr>
       </thead>
       <tbody>

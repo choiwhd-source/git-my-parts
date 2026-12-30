@@ -68,6 +68,33 @@ _SORT_ORDER_SQL: dict[str, str] = {
 }
 
 
+# datetime() normalizes mixed space/ISO-8601 timestamps; NULL sorts first ascending.
+_HYGIENE_SORT_SQL: dict[str, str] = {
+    "name": _SORT_ORDER_SQL["name"],
+    "name_desc": _SORT_ORDER_SQL["name_desc"],
+    "stars": _SORT_ORDER_SQL["stars"],
+    "stars_asc": _SORT_ORDER_SQL["stars_asc"],
+    "refreshed": "datetime(metadata_refreshed_at) ASC, LOWER(repo_id) ASC",
+    "refreshed_desc": "datetime(metadata_refreshed_at) DESC, LOWER(repo_id) ASC",
+    "analyzed": "datetime(ai_analyzed_at) ASC, LOWER(repo_id) ASC",
+    "analyzed_desc": "datetime(ai_analyzed_at) DESC, LOWER(repo_id) ASC",
+}
+HYGIENE_SORT_KEYS = frozenset(_HYGIENE_SORT_SQL)
+
+_HYGIENE_DEFAULT_ORDER_SQL = """
+    CASE repo_health
+        WHEN 'QUARANTINED' THEN 0
+        WHEN 'ARCHIVED' THEN 1
+        WHEN 'STALE' THEN 2
+        WHEN 'PROBATION' THEN 3
+        ELSE 4
+    END ASC,
+    is_favorite DESC,
+    use_count DESC,
+    total_score DESC
+"""
+
+
 class CatalogDB:
     """Thread-safe SQLite WAL repository for parts catalog, FTS5, and metadata."""
 
@@ -1388,7 +1415,9 @@ class CatalogDB:
         )
         return {k: int((row[k] if row else 0) or 0) for k in keys}
 
-    def list_hygiene_parts(self, bucket: str = "all", limit: int = 100) -> list[PartRecord]:
+    def list_hygiene_parts(
+        self, bucket: str = "all", limit: int = 100, sort: str = ""
+    ) -> list[PartRecord]:
         """List ANALYZED parts belonging to a specific hygiene triage bucket."""
         where_map = {
             "quarantined": "repo_health = 'QUARANTINED'",
@@ -1404,22 +1433,13 @@ class CatalogDB:
             "all": _HYGIENE_ALL_WHERE,
         }
         clause = where_map.get(bucket, where_map["all"])
+        order_by = _HYGIENE_SORT_SQL.get(sort, _HYGIENE_DEFAULT_ORDER_SQL)
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT * FROM parts_catalog
                 WHERE status = 'ANALYZED' AND {clause}
-                ORDER BY
-                    CASE repo_health
-                        WHEN 'QUARANTINED' THEN 0
-                        WHEN 'ARCHIVED' THEN 1
-                        WHEN 'STALE' THEN 2
-                        WHEN 'PROBATION' THEN 3
-                        ELSE 4
-                    END ASC,
-                    is_favorite DESC,
-                    use_count DESC,
-                    total_score DESC
+                ORDER BY {order_by}
                 LIMIT ?
                 """,
                 (limit,),

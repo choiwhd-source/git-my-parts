@@ -61,7 +61,7 @@ from git_my_parts.models import (
 from git_my_parts.scorer.self_audit import GeminiAuditAdvisor, SelfAuditEngine
 from git_my_parts.scorer.self_healing import SelfHealingWorker, rescore_analyzed_facts
 from git_my_parts.scorer.summarizer import parse_briefing_sections
-from git_my_parts.storage.db import CatalogDB
+from git_my_parts.storage.db import HYGIENE_SORT_KEYS, CatalogDB
 from git_my_parts.web.metrics import (
     clamp_metrics_days,
     export_resource_csv,
@@ -1423,18 +1423,21 @@ def create_web_app(
         request: Request,
         bucket: str = "all",
         notice: str = "",
+        sort: str = "",
     ) -> Response:
         allowed_buckets = {
             "all", "quarantined", "zombie", "stale", "probation", "archived", "sunset", "reanalysis"
         }
         clean_bucket = bucket if bucket in allowed_buckets else "all"
+        clean_sort = sort if sort in HYGIENE_SORT_KEYS else ""
         return templates.TemplateResponse(
             request,
             "hygiene.html",
             {
                 "bucket": clean_bucket,
                 "counts": db.get_hygiene_counts(),
-                "parts": db.list_hygiene_parts(bucket=clean_bucket, limit=150),
+                "parts": db.list_hygiene_parts(bucket=clean_bucket, limit=150, sort=clean_sort),
+                "sort": clean_sort,
                 "notice": notice,
             },
         )
@@ -1444,6 +1447,7 @@ def create_web_app(
         action: str = Form("sunset"),
         bucket: str = Form("all"),
         repo_ids: Annotated[list[str] | None, Form()] = None,
+        sort: str = Form(""),
     ) -> Response:
         ids = [r.strip() for r in (repo_ids or []) if r.strip()]
         for rid in ids:
@@ -1459,7 +1463,10 @@ def create_web_app(
                 db.update_repo_health(
                     rid, "ACTIVE", health_reason="manual_unquarantine", needs_review=False
                 )
-        return RedirectResponse(url=f"/hygiene?bucket={bucket}&notice=bulk_done", status_code=303)
+        url = f"/hygiene?bucket={bucket}&notice=bulk_done"
+        if sort in HYGIENE_SORT_KEYS:
+            url += f"&sort={sort}"
+        return RedirectResponse(url=url, status_code=303)
 
     @app.post("/parts/{repo_id:path}/refresh")
     async def part_refresh_hygiene(repo_id: str) -> Response:
