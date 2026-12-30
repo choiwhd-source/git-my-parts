@@ -64,3 +64,86 @@ async def test_heal_reanalysis_queue_respects_priority_and_80pct_quota(tmp_path:
     stats_blocked = await worker.heal_reanalysis_queue(limit=5, daily_decision_limit=200)
     assert stats_blocked.checked == 0
     assert stats_blocked.upgraded == 0
+
+
+@pytest.mark.asyncio
+async def test_pipeline_analyze_records_readme_fingerprint_without_attr_error(
+    tmp_path: Path,
+) -> None:
+    from git_my_parts.collector.preprocessor import TreeEntry
+    from git_my_parts.pipeline import RepoPipeline
+    from git_my_parts.scorer.fallback_chain import FallbackOutcome
+    from git_my_parts.scorer.summarizer import PartSummary
+
+    db = CatalogDB(tmp_path / "pipeline_fp.db")
+    db.initialize()
+    _insert_drifted(db, "acme/fp-repo")
+
+    pipeline = RepoPipeline(db=db, gemini_api_key="test-key")
+    bundle = {
+        "meta": {
+            "full_name": "acme/fp-repo",
+            "stargazers_count": 300,
+            "forks_count": 30,
+            "language": "Python",
+            "created_at": "2025-01-01T00:00:00Z",
+            "pushed_at": "2026-12-28T00:00:00Z",
+            "archived": False,
+            "license": {"key": "mit"},
+        },
+        "etag": '"etag-fp"',
+        "branch": "main",
+        "commit_sha": "cafebabe",
+        "entries": [TreeEntry(path="src/main.py", size=1200)],
+        "readme_text": "# Demo Tool\n\n" + ("Fast reusable Python parser utility. " * 20),
+        "manifest_name": "pyproject.toml",
+        "manifest_content": "[project]\nname='demo'\n",
+        "extra_manifests": (),
+        "skill_md_text": "",
+    }
+    outcome = FallbackOutcome(
+        status="ANALYZED",
+        is_valuable_prob=0.92,
+        is_standalone_component=True,
+        has_mcp_support=False,
+        has_reusable_prompts=False,
+        component_type="Code_Tool",
+        taxonomy_l1="AI_Coding_Dev",
+        taxonomy_l2="ai_coding_dev.testing_debug",
+        scores=RubricScores(
+            quality=4.2,
+            performance=4.0,
+            trend=4.1,
+            compatibility=4.0,
+            maintenance=4.3,
+            lightness=4.5,
+            future_value=4.0,
+            total_score=4.16,
+            confidence=0.9,
+        ),
+        core_code_paths=["src/main.py"],
+        core_prompt_paths=[],
+        core_spec_paths=[],
+        analyzed_by="gemini-decision-1",
+    )
+    summary = PartSummary(
+        one_line_pitch="Demo pitch",
+        problem_solved=(
+            "[핵심 동작] Parse.\n[주요 특징] Fast.\n[언제 쓰나] Now.\n[빠른 활용법] Run."
+        ),
+        key_features=["fast", "parser"],
+    )
+
+    pipeline._fetch_github_bundle = AsyncMock(return_value=bundle)  # type: ignore[method-assign]
+    pipeline.router.evaluate = AsyncMock(return_value=outcome)  # type: ignore[method-assign]
+    pipeline.summarizer.generate = AsyncMock(return_value=summary)  # type: ignore[method-assign]
+    pipeline.embedder.embed = AsyncMock(return_value=[0.1, 0.2, 0.3])  # type: ignore[method-assign]
+
+    result = await pipeline.analyze("acme/fp-repo", "https://github.com/acme/fp-repo")
+    assert result.status == "ANALYZED"
+    assert result.needs_reanalysis is False
+    assert result.readme_sha256 != ""
+    assert ":" in result.readme_sha256
+    assert result.stars_at_analysis == 300
+    assert result.ai_analyzed_at is not None
+    assert result.github_etag == '"etag-fp"'

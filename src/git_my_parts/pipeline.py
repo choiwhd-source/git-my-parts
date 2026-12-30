@@ -504,7 +504,7 @@ class RepoPipeline:
                 component_type=outcome.component_type,
             )
             readme_fp = (
-                compute_readme_fingerprint(pre.dieted_readme) if pre.dieted_readme else ""
+                compute_readme_fingerprint(pre.diet_readme_text) if pre.diet_readme_text else ""
             )
 
             record = PartRecord(
