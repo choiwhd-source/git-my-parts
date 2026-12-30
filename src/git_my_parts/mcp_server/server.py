@@ -108,6 +108,8 @@ class PartsMcpService:
         only_mcp: bool = False,
         only_prompts: bool = False,
         min_stars: int = 0,
+        include_archived: bool = False,
+        include_sunset: bool = False,
         limit: int = 3,
     ) -> dict[str, Any]:
         """Search the parts catalog without mutating use_count."""
@@ -122,6 +124,8 @@ class PartsMcpService:
             only_mcp=only_mcp,
             only_prompts=only_prompts,
             min_stars=min_stars,
+            include_archived=include_archived,
+            include_sunset=include_sunset,
             limit=limit,
         )
         matches = self.search_engine.search(query, query_vector=query_vec, filters=filters)
@@ -137,6 +141,11 @@ class PartsMcpService:
         part = self.db.get_part(repo_id)
         if part is None:
             raise ValueError(f"Repository not found in catalog: {repo_id!r}")
+        if part.repo_health == "QUARANTINED":
+            raise ValueError(
+                f"Repository is quarantined due to security/hygiene risk "
+                f"({part.health_reason or 'security_high'}): {repo_id!r}"
+            )
 
         target_paths = file_paths or [
             *part.core_code_paths,
@@ -147,6 +156,7 @@ class PartsMcpService:
             target_paths = ["README.md"]
 
         fetched_files = []
+        core_paths_drifted = False
         for path in target_paths:
             item = await self.fetcher.fetch_file(
                 repo_id=repo_id,
@@ -155,13 +165,21 @@ class PartsMcpService:
                 last_commit_sha=part.last_commit_sha,
                 mode=mode,
             )
+            if item.used_sha_fallback:
+                core_paths_drifted = True
             fetched_files.append(item.model_dump())
+
+        if core_paths_drifted:
+            self.db.mark_core_paths_drifted(repo_id)
 
         self.db.increment_use_count(repo_id)
         latest_review = self.db.get_latest_review(repo_id)
         return {
             "repo_id": repo_id,
             "mode": mode,
+            "repo_health": part.repo_health,
+            "hygiene_flags": part.hygiene_flags,
+            "core_paths_drifted": core_paths_drifted,
             "files": fetched_files,
             "my_review": latest_review.model_dump() if latest_review else None,
         }
@@ -307,6 +325,8 @@ def create_mcp_server(service: PartsMcpService | None = None) -> FastMCP:
         only_mcp: bool = False,
         only_prompts: bool = False,
         min_stars: int = 0,
+        include_archived: bool = False,
+        include_sunset: bool = False,
         limit: int = 3,
     ) -> dict[str, Any]:
         """Search reusable code, MCP server, prompt, and spec-workflow parts."""
@@ -321,6 +341,8 @@ def create_mcp_server(service: PartsMcpService | None = None) -> FastMCP:
             only_mcp=only_mcp,
             only_prompts=only_prompts,
             min_stars=min_stars,
+            include_archived=include_archived,
+            include_sunset=include_sunset,
             limit=limit,
         )
 

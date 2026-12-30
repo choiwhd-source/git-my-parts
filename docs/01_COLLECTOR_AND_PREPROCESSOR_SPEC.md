@@ -220,6 +220,43 @@ Stage 3a에서 `component_type`이 확정된 직후, `scorer/fact_scorer.py`가 
 
 ---
 
+#### (4) 전체 부품 공통 0토큰 보안·신뢰 위생 및 반짝 유행(`ZOMBIE_HYPE`)·Semantic Drift 진단 (`collector/hygiene_scanner.py`)
+500개 이상 축적된 카탈로그에서 반짝 유행 후 방치된 레포, 악성·인젝션 위험 레포, 대개편으로 설명이 낡아진 레포를 **Gemini API 0토큰**으로 판별한다. 모든 검사는 I/O 없는 순수 함수로 구현하며, 기존 `skill_audit_json` 컬럼을 공통 보안 감사 결과 저장소로 재활용한다.
+
+1. **공통 보안·신뢰 위생 스캔 (`scan_security_hygiene`, 파일당 최대 100KB / 최대 5개 파일 상한):**
+   - **`HIGH` 위험 (`repo_health = 'QUARANTINED'`, 검색·추출 즉시 차단):**
+     - 숨겨진 Unicode/BiDi 제어 문자(정상 Emoji ZWJ 시퀀스 제외) 기반 프롬프트 인젝션 패턴.
+     - 설치·실행 스크립트/스킬 문서 내 원격 쉘 파이프(`curl ... | sh` / `wget ... | bash`) + 난독화(`base64 -d`, `eval`) 조합.
+     - `.env`, `~/.ssh`, 브라우저 쿠키·토큰 등 민감 자격증명을 외부 URL로 `POST`/`curl` 전송하는 패턴.
+   - **`MEDIUM` 경고 (`hygiene_flags_json` 기록 + UI/MCP 배지 노출):**
+     - `NO_LICENSE_BINARY`: 라이선스 부재(`has_license = False`)이면서 실행 바이너리(`.exe`, `.dll`, `.so`, `.bin`) 포함.
+     - `LOW_ENGAGEMENT_RATIO`: `stars >= 500`인데 `forks / stars < 0.01`(봇 스타·바이럴 빈껍데기 의심).
+2. **반짝 인기 후 사망(`ZOMBIE_HYPE`) 0토큰 판별:**
+   - **발동 조건 (모두 충족 시 `ZOMBIE_HYPE` 플래그 부여):** `active_lifespan_days = (repo_pushed_at - repo_created_at) < 30` AND `pushed_days_ago > 180` AND 릴리스 없음(`has_releases = False`) AND `use_count == 0`.
+   - **비코드 차별 금지 가드:** `component_type in {'Prompt_Skill', 'Planning_Spec_Workflow'}`는 완성 후 커밋이 적은 것이 정상이므로 **`ZOMBIE_HYPE` 및 `pushed_days > 365` 기반 `STALE` 판정에서 명시적으로 제외**한다.
+3. **Semantic Drift 0토큰 판별 (`detect_semantic_drift` → `needs_reanalysis = 1`):**
+   - 아래 4개 조건 중 1개라도 충족하면 AI 재분석 대상으로 예약한다(실제 호출은 일일 여유 무료 할당량으로만 점진 처리).
+     1. **README 급변:** `readme_sha256` 해시가 변경되고 본문 길이가 ±25% 이상 변화.
+     2. **핵심 경로 소실:** 기존 `core_code_paths` / `core_prompt_paths` / `core_spec_paths` 중 1개 이상이 최신 Git Tree에서 사라짐(또는 `fetch_part_code`에서 `HEAD` 404 → `last_commit_sha` 폴백 발생).
+     3. **역할 변화:** 기존에 없던 MCP/Skill/Prompt 핵심 시그니처(`SKILL.md`, `.cursorrules`, `mcp` 매니페스트 등) 신규 등장.
+     4. **인기도 급변:** `stars_at_analysis >= 50`이고 현재 `stars >= stars_at_analysis * 2`.
+4. **상태 전이 2D Truth Table (`is_protected` × 신호 우선순위):**
+   - 보호 여부: `is_protected = (is_favorite == 1) OR (adoption_status == 'ADOPTED') OR (use_count > 0)`.
+   - 단순 `if` 조기 반환으로 상태가 덮어씌워지는 것을 막기 위해 아래 우선순위의 상호 배타 진리표를 따른다.
+
+| 우선순위 | 감지 신호 | 일반 레포 (`is_protected = False`) | 보호 레포 (`is_protected = True`) |
+| :---: | :--- | :--- | :--- |
+| 1 | 사용자 명시적 `KEEP` / 격리 해제 | 수동 승인 유지 (보안 `HIGH` 재발 시만 재격리) | 동일 |
+| 2 | 보안 `HIGH` 위험 | `QUARANTINED` (검색·추출 즉시 차단) | `QUARANTINED` + `needs_review = 1` (최우선 경고) |
+| 3 | GitHub `404` (삭제/비공개) | `SUNSET` (무인 자동 퇴출) | `STALE` + `needs_review = 1` + `health_reason='http_404'` (대체품 추천) |
+| 4 | GitHub `archived: true` | `ARCHIVED` (기본 검색 제외) | `ARCHIVED` + `needs_review = 1` (대체품 추천) |
+| 5 | `user_dropped` (`broken`/`security_risk`) | `SUNSET` (또는 `QUARANTINED`) | `SUNSET` (사용자 명시적 포기) |
+| 6 | 생성 `< 30일` (신생 트렌드) | `PROBATION` (검색 포함 + 배지 + `-0.12` 감점) | `ACTIVE` (이미 채택/즐겨찾기함) |
+| 7 | `metadata_refreshed_at > 90일` or `pushed_days > 365`(코드만) | `STALE` (검색 포함 + 배지 + `-0.10` 감점) | `STALE` (배지 표시, 감점 완화) |
+| 8 | 그 외 정상 | `ACTIVE` | `ACTIVE` |
+
+---
+
 ## 4. 전처리 모듈화 및 성능 평가(Benchmark) 규격
 
 전처리 로직(`collector/preprocessor.py`)은 I/O가 없는 독립 순수 함수 단위로 모듈화하여 알고리즘 변경 시 회귀와 성능을 즉시 계측한다.

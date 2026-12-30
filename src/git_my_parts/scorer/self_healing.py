@@ -209,6 +209,84 @@ class SelfHealingWorker:
             still_provisional=still_provisional,
         )
 
+    async def heal_reanalysis_queue(
+        self,
+        *,
+        limit: int = 5,
+        daily_decision_limit: int = 200,
+    ) -> HealRunStats:
+        """Gradually re-analyze drifted parts using only spare batch quota (<=80% of daily cap)."""
+        if limit <= 0:
+            return HealRunStats()
+
+        today = datetime.now(tz=UTC).strftime("%Y-%m-%d")
+        usage = self.db.get_quota_usage(today, "decision-1")
+        batch_cap = int(daily_decision_limit * 0.8)
+        used_calls = (usage.p0_calls + usage.batch_calls) if usage is not None else 0
+        spare = max(0, batch_cap - used_calls)
+        if spare <= 0:
+            return HealRunStats()
+
+        effective_limit = min(limit, spare)
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT repo_id, url, source_track
+                FROM parts_catalog
+                WHERE status = 'ANALYZED'
+                  AND needs_reanalysis = 1
+                  AND repo_health NOT IN ('SUNSET', 'QUARANTINED')
+                ORDER BY
+                    is_favorite DESC,
+                    (adoption_status = 'ADOPTED') DESC,
+                    use_count DESC,
+                    stars DESC
+                LIMIT ?
+                """,
+                (effective_limit,),
+            ).fetchall()
+
+        upgraded = still_pending = 0
+        for row in rows:
+            repo_id = str(row["repo_id"])
+            url = str(row["url"])
+            track: SourceTrack = row["source_track"]
+            try:
+                updated = await self.pipeline.analyze(
+                    repo_id,
+                    url,
+                    source_track=track,
+                    priority="P2",
+                )
+            except GitHubRateLimitError as exc:
+                logger.warning(
+                    "Reanalysis queue stopped early at repo=%s due to GitHub rate limit: %s",
+                    repo_id,
+                    exc,
+                )
+                break
+            except Exception as exc:
+                logger.warning(
+                    "Reanalysis failed for repo=%s (%s): %s",
+                    repo_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                still_pending += 1
+                continue
+
+            if not updated.needs_reanalysis:
+                upgraded += 1
+                reevaluate_cluster_primary(self.db, repo_id)
+            else:
+                still_pending += 1
+
+        return HealRunStats(
+            checked=len(rows),
+            upgraded=upgraded,
+            still_provisional=still_pending,
+        )
+
 
 class RescoreRunStats(BaseModel):
     """Outcome summary for zero-LLM-token fact rescoring of ANALYZED parts."""

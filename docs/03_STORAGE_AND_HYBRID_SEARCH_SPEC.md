@@ -90,6 +90,21 @@ CREATE TABLE IF NOT EXISTS parts_catalog (
     analyzed_by TEXT DEFAULT '',               -- 'gemini-decision-1' | 'gemini-flash-lite' | 'gemini-flash'
     is_provisional INTEGER DEFAULT 0,          -- 폴백 모델로 임시 채점된 경우 1 (Self-Healing 대상)
     needs_review INTEGER DEFAULT 0,            -- confidence < 0.65 인 경우 1
+    skill_audit_json TEXT DEFAULT '',          -- 스킬 호환성 및 공통 0토큰 보안 감사 결과 JSON
+    repo_health TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(
+        repo_health IN ('ACTIVE', 'STALE', 'PROBATION', 'ARCHIVED', 'SUNSET', 'QUARANTINED')
+    ),                                         -- 생명주기 및 위생 격리 상태
+    health_reason TEXT DEFAULT '',             -- 상태 전이 사유 ('http_404', 'archived', 'zombie_hype', 'security_high', 'user_dropped' 등)
+    hygiene_flags_json TEXT DEFAULT '[]',      -- 0토큰 경고 플래그 JSON 배열 ('ZOMBIE_HYPE', 'LOW_ENGAGEMENT_RATIO', 'CORE_PATHS_DRIFTED' 등)
+    github_etag TEXT DEFAULT '',               -- GitHub REST API If-None-Match 조건부 요청용 ETag (304 무료)
+    repo_created_at TIMESTAMP DEFAULT NULL,    -- GitHub 저장소 생성일 (PROBATION 및 active_lifespan_days 계산용)
+    repo_pushed_at TIMESTAMP DEFAULT NULL,     -- GitHub 마지막 푸시 시각
+    metadata_refreshed_at TIMESTAMP DEFAULT NULL, -- 마지막 0토큰 GitHub 팩트 동기화 시각
+    ai_analyzed_at TIMESTAMP DEFAULT NULL,     -- 마지막 AI 정성 분석/요약 시각 (마이그레이션 시 기존 ANALYZED는 updated_at 초기화)
+    analyzed_commit_sha TEXT DEFAULT '',       -- AI가 마지막으로 해석한 커밋 SHA
+    readme_sha256 TEXT DEFAULT '',             -- AI 분석 시점 다이어트된 README 지문 ('sha256:len')
+    needs_reanalysis INTEGER DEFAULT 0,        -- Semantic Drift 감지 시 1 (여유 할당량 점진적 재분석 대상)
+    stars_at_analysis INTEGER DEFAULT 0,       -- AI 분석 시점 스타 수 (2배 급증 Drift 및 성장 추세 판별용)
     retry_count INTEGER DEFAULT 0,             -- 일시적 네트워크/5xx 오류 재시도 횟수 (최대 3회 후 FAILED)
     next_retry_at TIMESTAMP DEFAULT NULL,      -- 지수 백오프 기반 다음 재시도 시각
     error_message TEXT DEFAULT '',
@@ -111,6 +126,9 @@ CREATE INDEX IF NOT EXISTS idx_parts_updated_at ON parts_catalog(updated_at DESC
 CREATE INDEX IF NOT EXISTS idx_parts_manual_summarized_at ON parts_catalog(manual_summarized_at DESC) WHERE manual_summarized_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_parts_stars ON parts_catalog(stars DESC, total_score DESC);
 CREATE INDEX IF NOT EXISTS idx_parts_needs_review ON parts_catalog(needs_review) WHERE needs_review = 1;
+CREATE INDEX IF NOT EXISTS idx_parts_health ON parts_catalog(repo_health);
+CREATE INDEX IF NOT EXISTS idx_parts_reanalysis ON parts_catalog(needs_reanalysis) WHERE needs_reanalysis = 1;
+CREATE INDEX IF NOT EXISTS idx_parts_meta_refreshed ON parts_catalog(metadata_refreshed_at ASC);
 ```
 
 ### 2.2 전문 검색 인덱스 (`parts_fts`)
@@ -270,7 +288,8 @@ CREATE INDEX IF NOT EXISTS idx_trending_cache_period_repo
 IDE에서 MCP 툴(`search_parts`)을 호출하면 단순 벡터 유사도가 아닌 아래 **3단 파이프라인**으로 최적의 후보 부품 2~5개를 반환한다.
 
 ### Step 1: 메타데이터 하드 필터링 (SQL `WHERE` 절)
-- 기본 조건: `status = 'ANALYZED'` *(P0 강제 승격 및 유형별 동적 임계치 완화로 통과한 부품도 검색에서 누락되지 않도록 `status`를 단일 진실 공급원으로 사용한다)*
+- 기본 조건: `status = 'ANALYZED' AND repo_health IN ('ACTIVE', 'STALE', 'PROBATION')` *(P0 강제 승격 및 유형별 동적 임계치 완화로 통과한 부품도 검색에서 누락되지 않도록 `status`를 단일 진실 공급원으로 사용하되, `ARCHIVED`, `SUNSET`, `QUARANTINED` 상태 레포는 기본 검색에서 격리한다. `include_archived` / `include_sunset` 옵션이 명시적으로 `True`일 때만 해당 상태를 포함한다. `QUARANTINED`는 관리자 확인 및 격리 해제 전까지 기본 검색·추출에서 차단한다.)*
+- **재수집 덮어쓰기 방지(Soft-Tombstone):** 크롤러(`trend`/`evergreen`/`community`/`feeds`)는 이미 `SUNSET` 또는 `QUARANTINED`로 분류된 `repo_id`를 `PENDING`/`ACTIVE`로 덮어쓰지 않고 보존한다.
 - 선택 필터:
   - `component_type`: `'Code_Tool'` | `'MCP_Server'` | `'Prompt_Skill'` | `'Planning_Spec_Workflow'` (예: 기획/설계 템플릿만 정확히 필터링할 때 `'Planning_Spec_Workflow'` 지정)
   - `taxonomy_l1`, `taxonomy_l2` (정규 Enum 코드 기준) 일치 여부
@@ -303,6 +322,7 @@ IDE에서 MCP 툴(`search_parts`)을 호출하면 단순 벡터 유사도가 아
   $$\text{RRF}(d) = \frac{1}{60 + \text{rank}_{\text{sem}}(d)} + \frac{1}{60 + \text{rank}_{\text{kw}}(d)}, \quad \text{FinalScore} = 0.70 \cdot \text{Norm}(\text{RRF}(d)) + 0.30 \cdot S_{\text{rubric}}$$
 - 두 전략은 `ScoreFusionStrategy` 인터페이스로 교체 가능하며, `gmp eval --module search` 벤치마크 결과에 따라 `system_config`의 `search.fusion_mode`로 전환한다.
 - **실사용 리뷰 개인화 보정:** `ADOPTED`이면서 `user_rating >= 4.0`인 검증 부품에는 `+0.15` 부스트를, `DROPPED`이면서 `user_rating <= 2.0`인 비선호 부품에는 `-0.25` 감점을 적용하여 동일 시행착오를 방지한다.
+- **신선도 및 숙성 상태 보정:** `PROBATION`(생성 30일 미만 신생 트렌드)은 기본 검색에 포함하되 `-0.12` 소폭 감점 및 `[PROBATION]` 경고 배지를 부여한다. `STALE`(장기 미갱신)은 `-0.10` 감점 및 신선도 경고 배지를 부여한다.
 
 ---
 

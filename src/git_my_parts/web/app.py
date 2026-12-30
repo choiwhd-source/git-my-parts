@@ -1378,11 +1378,77 @@ def create_web_app(
     async def part_resummarize_get(repo_id: str) -> Response:
         return RedirectResponse(url=f"/parts/{repo_id}", status_code=303)
 
+    @app.get("/hygiene", response_class=HTMLResponse)
+    async def hygiene_page(
+        request: Request,
+        bucket: str = "all",
+        notice: str = "",
+    ) -> Response:
+        allowed_buckets = {
+            "all", "quarantined", "zombie", "stale", "probation", "archived", "sunset", "reanalysis"
+        }
+        clean_bucket = bucket if bucket in allowed_buckets else "all"
+        return templates.TemplateResponse(
+            request,
+            "hygiene.html",
+            {
+                "bucket": clean_bucket,
+                "counts": db.get_hygiene_counts(),
+                "parts": db.list_hygiene_parts(bucket=clean_bucket, limit=150),
+                "notice": notice,
+            },
+        )
+
+    @app.post("/hygiene/bulk")
+    async def hygiene_bulk_action(
+        action: str = Form("sunset"),
+        bucket: str = Form("all"),
+        repo_ids: Annotated[list[str] | None, Form()] = None,
+    ) -> Response:
+        ids = [r.strip() for r in (repo_ids or []) if r.strip()]
+        for rid in ids:
+            if action == "sunset":
+                db.update_repo_health(
+                    rid, "SUNSET", health_reason="manual_sunset", needs_review=False
+                )
+            elif action == "keep":
+                db.update_repo_health(
+                    rid, "ACTIVE", health_reason="manual_keep", needs_review=False
+                )
+            elif action == "unquarantine":
+                db.update_repo_health(
+                    rid, "ACTIVE", health_reason="manual_unquarantine", needs_review=False
+                )
+        return RedirectResponse(url=f"/hygiene?bucket={bucket}&notice=bulk_done", status_code=303)
+
+    @app.post("/parts/{repo_id:path}/refresh")
+    async def part_refresh_hygiene(repo_id: str) -> Response:
+        from git_my_parts.scorer.hygiene_worker import run_hygiene_pass
+
+        if db.get_part(repo_id) is None:
+            raise HTTPException(status_code=404, detail="Part not found")
+        await run_hygiene_pass(
+            db,
+            github_token=settings.github_token,
+            repo_id=repo_id,
+            limit=1,
+        )
+        return RedirectResponse(url=f"/parts/{repo_id}?notice=refreshed", status_code=303)
+
     @app.get("/parts/{repo_id:path}", response_class=HTMLResponse)
     async def part_detail(request: Request, repo_id: str, notice: str = "") -> Response:
         part = db.get_part(repo_id)
         if part is None:
             raise HTTPException(status_code=404, detail="Part not found")
+        is_warned_protected = (
+            (part.is_favorite or part.adoption_status == "ADOPTED" or part.use_count > 0)
+            and part.repo_health in {"STALE", "ARCHIVED", "QUARANTINED", "SUNSET"}
+        )
+        alternatives = (
+            db.find_healthy_alternatives(repo_id, part.taxonomy_l2, limit=3)
+            if is_warned_protected
+            else []
+        )
         return templates.TemplateResponse(
             request,
             "part_detail.html",
@@ -1400,6 +1466,7 @@ def create_web_app(
                     ).low_confidence_threshold,
                 ),
                 "display_status": get_display_status(part),
+                "healthy_alternatives": alternatives,
                 "notice": notice,
             },
         )

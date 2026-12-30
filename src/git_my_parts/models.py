@@ -24,6 +24,8 @@ TaxonomyL1 = Literal[
 DropStage = Literal["STAGE_2_STATIC", "STAGE_3_DECISION"]
 ModelTier = Literal["decision-1", "flash-lite", "flash", "embedding"]
 OrgTier = Literal["ENTERPRISE_OFFICIAL", "VERIFIED_TEAM", "COMMUNITY"]
+RepoHealth = Literal["ACTIVE", "STALE", "PROBATION", "ARCHIVED", "SUNSET", "QUARANTINED"]
+FreshnessTier = Literal["FRESH", "AGING", "STALE"]
 
 OFFICIAL_ENTERPRISE_ORGS: dict[str, str] = {
     "google": "Google",
@@ -817,6 +819,18 @@ class PartRecord(_FrozenModel):
     needs_review: bool = False
     is_favorite: bool = False
     skill_audit: dict[str, Any] | None = None
+    repo_health: RepoHealth = "ACTIVE"
+    health_reason: str = ""
+    hygiene_flags: list[str] = Field(default_factory=list)
+    github_etag: str = ""
+    repo_created_at: str | None = None
+    repo_pushed_at: str | None = None
+    metadata_refreshed_at: str | None = None
+    ai_analyzed_at: str | None = None
+    analyzed_commit_sha: str = ""
+    readme_sha256: str = ""
+    needs_reanalysis: bool = False
+    stars_at_analysis: int = Field(default=0, ge=0)
     retry_count: int = Field(default=0, ge=0)
     next_retry_at: str | None = None
     error_message: str = ""

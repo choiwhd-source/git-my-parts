@@ -7,7 +7,7 @@ Type=oneshot
 User=ubuntu
 WorkingDirectory=/opt/git-my-parts
 EnvironmentFile=/opt/git-my-parts/.env
-ExecStart=/bin/bash -lc '/opt/git-my-parts/.venv/bin/gmp crawl --track all --limit 20 || true; /opt/git-my-parts/.venv/bin/gmp heal --pending-limit 40; rc=$?; /opt/git-my-parts/.venv/bin/gmp backup --keep-days 7 || true; exit $rc'
+ExecStart=/bin/bash -lc '/opt/git-my-parts/.venv/bin/gmp crawl --track all --limit 20 || true; /opt/git-my-parts/.venv/bin/gmp hygiene --limit 25 || true; /opt/git-my-parts/.venv/bin/gmp heal --pending-limit 40 --reanalyze-limit 5; rc=$?; /opt/git-my-parts/.venv/bin/gmp backup --keep-days 7 || true; exit $rc'
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=50%

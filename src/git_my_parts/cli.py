@@ -123,6 +123,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Used with --rescore-facts to refresh GitHub metadata/tree/manifest before rescoring",
     )
+    heal_parser.add_argument(
+        "--reanalyze-limit",
+        type=int,
+        default=0,
+        help="Max drifted parts (needs_reanalysis=1) to re-analyze using spare quota",
+    )
+
+    hygiene_parser = subparsers.add_parser(
+        "hygiene",
+        help="Zero-token ETag/TTL hygiene refresh, security scan, and backfill",
+    )
+    hygiene_parser.add_argument(
+        "--backfill",
+        action="store_true",
+        help="Scan all ANALYZED repos (prioritizing metadata_refreshed_at IS NULL)",
+    )
+    hygiene_parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Max repos to check (default 25; 0=all when --backfill)",
+    )
+    hygiene_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run checks without mutating the SQLite database",
+    )
 
     serve_parser = subparsers.add_parser(
         "serve",
@@ -260,6 +287,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         needs_llm = (
             args.pending_limit > 0
             or args.provisional_limit > 0
+            or args.reanalyze_limit > 0
             or args.reembed_all
         )
         if needs_llm and not settings.gemini_api_key:
@@ -288,15 +316,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             worker = SelfHealingWorker(db=db, pipeline=pipeline)
             pending_stats = asyncio.run(worker.process_pending_queue(limit=args.pending_limit))
             heal_stats = asyncio.run(worker.heal_provisional_parts(limit=args.provisional_limit))
+            reanalyze_stats = (
+                asyncio.run(worker.heal_reanalysis_queue(limit=args.reanalyze_limit))
+                if args.reanalyze_limit > 0
+                else HealRunStats()
+            )
             reembedded = asyncio.run(pipeline.reembed_all_analyzed()) if args.reembed_all else 0
         else:
             pending_stats = QueueRunStats()
             heal_stats = HealRunStats()
+            reanalyze_stats = HealRunStats()
             reembedded = 0
         payload: dict[str, object] = {
             "repaired_summaries": repaired,
             "pending": pending_stats.model_dump(),
             "provisional_upgrade": heal_stats.model_dump(),
+            "reanalysis": reanalyze_stats.model_dump(),
             "reembedded": reembedded,
         }
         if rescore_stats is not None:
@@ -308,6 +343,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
+        return 0
+
+    if args.command == "hygiene":
+        from git_my_parts.scorer.hygiene_worker import run_hygiene_pass
+
+        settings = get_settings()
+        db = CatalogDB(db_path=settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db.initialize()
+        eff_limit = args.limit if args.limit is not None else (0 if args.backfill else 25)
+        stats = asyncio.run(
+            run_hygiene_pass(
+                db,
+                github_token=settings.github_token,
+                backfill=args.backfill,
+                limit=eff_limit,
+                dry_run=args.dry_run,
+            )
+        )
+        print(stats.model_dump_json(indent=2))
         return 0
 
     if args.command == "serve":

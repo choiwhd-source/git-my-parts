@@ -53,6 +53,38 @@
 <div class="panel" style="border-color:var(--bad);color:var(--bad);">
   <strong>외부 API 오류로 AI 분석을 완료하지 못했습니다.</strong> 잠시 후 다시 시도해 주세요.
 </div>
+{% elif notice == "refreshed" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>GitHub 최신 메타데이터 및 0토큰 위생 검사가 완료되었습니다.</strong>
+</div>
+{% endif %}
+
+{% if part.repo_health != "ACTIVE" or part.hygiene_flags or part.needs_reanalysis %}
+<div class="panel" style="border-color:{% if part.repo_health == 'QUARANTINED' %}var(--bad){% else %}var(--warn){% endif %};">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <span class="badge">{{ part.repo_health }}</span>
+      {% if part.health_reason %}<span style="font-size:0.84rem;color:var(--muted);margin-left:6px;">사유: {{ part.health_reason }}</span>{% endif %}
+      {% for flag in part.hygiene_flags %}<span class="badge" style="margin-left:6px;border-color:var(--warn);color:var(--warn);">{{ flag }}</span>{% endfor %}
+      {% if part.needs_reanalysis %}<span class="badge" style="margin-left:6px;border-color:var(--accent);color:var(--accent);">재분석 대기</span>{% endif %}
+      <div style="font-size:0.78rem;color:var(--muted);margin-top:4px;">
+        메타 동기화: {{ part.metadata_refreshed_at[:10] if part.metadata_refreshed_at else '미확인' }}
+        · AI 분석: {{ part.ai_analyzed_at[:10] if part.ai_analyzed_at else '미기록' }}
+      </div>
+    </div>
+    <form method="post" action="/parts/{{ part.repo_id }}/refresh" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='갱신 중...';">
+      <button type="submit">지금 최신화 (0토큰)</button>
+    </form>
+  </div>
+  {% if healthy_alternatives %}
+  <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-size:0.84rem;">
+    <strong>동일 분야 ACTIVE 대체 추천:</strong>
+    {% for alt in healthy_alternatives %}
+    <a href="/parts/{{ alt.repo_id }}" style="margin-left:8px;">{{ alt.repo_id }} ({{ "%.2f"|format(alt.scores.total_score) }})</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
 {% endif %}
 
 {% if part.status in ["PENDING", "FAILED"] %}

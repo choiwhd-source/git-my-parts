@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Protocol
 
 import numpy as np
@@ -41,6 +42,8 @@ class SearchFilters(_FrozenModel):
     only_mcp: bool = False
     only_prompts: bool = False
     min_stars: int = Field(default=0, ge=0)
+    include_archived: bool = False
+    include_sunset: bool = False
     limit: int = Field(default=3, ge=1, le=10)
 
 
@@ -74,6 +77,34 @@ class PartSearchMatch(_FrozenModel):
     core_spec_paths: list[str]
     alternatives: list[AlternativePart] = Field(default_factory=list)
     my_review: dict[str, object] | None = None
+    repo_health: str = "ACTIVE"
+    hygiene_flags: list[str] = Field(default_factory=list)
+    metadata_days_ago: int | None = None
+    analyzed_days_ago: int | None = None
+    freshness_tier: str = "FRESH"
+
+
+def _compute_days_ago(timestamp_str: str | None) -> int | None:
+    if not timestamp_str:
+        return None
+    raw = str(timestamp_str).strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return max(0, (datetime.now(tz=UTC) - dt).days)
+    except ValueError:
+        return None
+
+
+def _compute_freshness_tier(days_ago: int | None) -> str:
+    if days_ago is None or days_ago <= 30:
+        return "FRESH"
+    if days_ago <= 90:
+        return "AGING"
+    return "STALE"
 
 
 def vector_to_blob(vector: Sequence[float]) -> bytes:
@@ -304,8 +335,18 @@ class HybridSearchEngine:
         flt = filters or SearchFilters()
         bm25_k = float(self.db.get_config("search.bm25_k", "2.0") or 2.0)
 
-        where_clauses = ["status = 'ANALYZED'", "primary_repo_id IS NULL"]
-        params: list[object] = []
+        allowed_health = ["ACTIVE", "STALE", "PROBATION"]
+        if flt.include_archived:
+            allowed_health.append("ARCHIVED")
+        if flt.include_sunset:
+            allowed_health.append("SUNSET")
+        health_placeholders = ",".join("?" for _ in allowed_health)
+        where_clauses = [
+            "status = 'ANALYZED'",
+            "primary_repo_id IS NULL",
+            f"repo_health IN ({health_placeholders})",
+        ]
+        params: list[object] = [*allowed_health]
 
         if flt.component_type:
             where_clauses.append("component_type = ?")
@@ -356,6 +397,15 @@ class HybridSearchEngine:
                     final_scores[rid] += 0.15
                 elif adopt == "DROPPED" and rating is not None and float(rating) <= 2.0:
                     final_scores[rid] -= 0.25
+                health = (
+                    str(row["repo_health"] or "ACTIVE")
+                    if "repo_health" in row.keys()
+                    else "ACTIVE"
+                )
+                if health == "PROBATION":
+                    final_scores[rid] -= 0.12
+                elif health == "STALE":
+                    final_scores[rid] -= 0.10
 
             top_ids = sorted(
                 candidate_ids,
@@ -398,6 +448,38 @@ class HybridSearchEngine:
                     core_spec_paths=json.loads(row["core_spec_paths_json"]),
                     alternatives=alt_map.get(rid, []),
                     my_review=review_map.get(rid),
+                    repo_health=(
+                        str(row["repo_health"] or "ACTIVE")
+                        if "repo_health" in row.keys()
+                        else "ACTIVE"
+                    ),
+                    hygiene_flags=(
+                        json.loads(row["hygiene_flags_json"] or "[]")
+                        if "hygiene_flags_json" in row.keys()
+                        else []
+                    ),
+                    metadata_days_ago=_compute_days_ago(
+                        row["metadata_refreshed_at"]
+                        if "metadata_refreshed_at" in row.keys()
+                        else None
+                    ),
+                    analyzed_days_ago=_compute_days_ago(
+                        row["ai_analyzed_at"] if "ai_analyzed_at" in row.keys() else None
+                    ),
+                    freshness_tier=_compute_freshness_tier(
+                        _compute_days_ago(
+                            row["ai_analyzed_at"] if "ai_analyzed_at" in row.keys() else None
+                        )
+                        if (
+                            "ai_analyzed_at" in row.keys()
+                            and row["ai_analyzed_at"] is not None
+                        )
+                        else _compute_days_ago(
+                            row["metadata_refreshed_at"]
+                            if "metadata_refreshed_at" in row.keys()
+                            else None
+                        )
+                    ),
                 )
             )
         return matches

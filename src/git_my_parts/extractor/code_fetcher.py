@@ -23,6 +23,7 @@ class FetchedFile(BaseModel):
     from_cache: bool
     was_sliced: bool
     content: str
+    used_sha_fallback: bool = False
 
 
 def validate_relative_path(raw_path: str) -> str:
@@ -139,6 +140,7 @@ class CodeFetcher:
 
         raw_text: str | None = None
         resolved_ref = default_branch
+        used_sha_fallback = False
 
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds,
@@ -159,6 +161,7 @@ class CodeFetcher:
                 if fb_resp.status_code == 200:
                     raw_text = fb_resp.text
                     resolved_ref = last_commit_sha
+                    used_sha_fallback = True
                 else:
                     fb_resp.raise_for_status()
             else:
@@ -174,4 +177,5 @@ class CodeFetcher:
             from_cache=False,
             was_sliced=sliced.was_sliced,
             content=sliced.content,
+            used_sha_fallback=used_sha_fallback,
         )

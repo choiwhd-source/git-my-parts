@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Hygiene Triage - git-my-parts{% endblock %}
+{% block content %}
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <h2 style="margin:0;">Hygiene &amp; Freshness Triage</h2>
+      <p style="margin:4px 0 0 0;color:var(--muted);font-size:0.88rem;">
+        0토큰 보안·반짝 유행(ZOMBIE_HYPE)·노후화·아카이브·재분석 대상을 버킷별로 일괄 정리합니다.
+      </p>
+    </div>
+    <span class="badge">총 {{ counts.all }}건 조치/관찰 대상</span>
+  </div>
+</div>
+
+{% if notice == "bulk_done" %}
+<div class="panel" style="border-color:var(--ok);color:var(--ok);">
+  <strong>일괄 처리가 완료되었습니다.</strong>
+</div>
+{% endif %}
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:14px;">
+  {% set buckets = [
+    ("all", "전체 대상", counts.all),
+    ("quarantined", "보안 격리", counts.quarantined),
+    ("zombie", "반짝 유행", counts.zombie),
+    ("stale", "노후화", counts.stale),
+    ("probation", "신생 관찰", counts.probation),
+    ("archived", "아카이브", counts.archived),
+    ("reanalysis", "재분석 대기", counts.reanalysis),
+    ("sunset", "퇴출(SUNSET)", counts.sunset),
+  ] %}
+  {% for key, label, cnt in buckets %}
+  <a href="/hygiene?bucket={{ key }}" class="panel" style="text-decoration:none;margin:0;text-align:center;{% if bucket == key %}border-color:var(--accent);{% endif %}">
+    <div style="font-size:0.78rem;color:var(--muted);">{{ label }}</div>
+    <div style="font-size:1.35rem;font-weight:700;margin-top:2px;">{{ cnt }}</div>
+  </a>
+  {% endfor %}
+</div>
+
+<form method="post" action="/hygiene/bulk" class="panel">
+  <input type="hidden" name="bucket" value="{{ bucket }}" />
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+    <select name="action" style="max-width:220px;">
+      <option value="sunset">선택 항목 퇴출 (SUNSET)</option>
+      <option value="keep">선택 항목 예외 승인 (KEEP/ACTIVE)</option>
+      <option value="unquarantine">선택 항목 격리 해제 (ACTIVE)</option>
+    </select>
+    <button type="submit">일괄 적용</button>
+    <label style="font-size:0.84rem;color:var(--muted);margin-left:auto;cursor:pointer;">
+      <input type="checkbox" onclick="document.querySelectorAll('.hygiene-chk').forEach(c=>c.checked=this.checked);" />
+      전체 선택
+    </label>
+  </div>
+
+  {% if parts %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:36px;"></th>
+          <th>Repository</th>
+          <th>Health</th>
+          <th>Flags / Reason</th>
+          <th>Stars</th>
+          <th>Meta Refreshed</th>
+          <th>AI Analyzed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in parts %}
+        <tr>
+          <td><input type="checkbox" class="hygiene-chk" name="repo_ids" value="{{ p.repo_id }}" /></td>
+          <td>
+            <a href="/parts/{{ p.repo_id }}" style="font-weight:600;">{{ p.repo_id }}</a>
+            <div style="font-size:0.76rem;color:var(--muted);">{{ p.component_type }}{% if p.is_favorite %} · ★{% endif %}{% if p.use_count > 0 %} · 사용 {{ p.use_count }}회{% endif %}</div>
+          </td>
+          <td><span class="badge">{{ p.repo_health }}</span></td>
+          <td style="font-size:0.82rem;">
+            {% if p.health_reason %}<span class="badge" style="margin-right:4px;">{{ p.health_reason }}</span>{% endif %}
+            {% for flag in p.hygiene_flags %}<span class="badge" style="margin-right:4px;border-color:var(--warn);color:var(--warn);">{{ flag }}</span>{% endfor %}
+            {% if p.needs_reanalysis %}<span class="badge" style="border-color:var(--accent);color:var(--accent);">NEEDS_REANALYSIS</span>{% endif %}
+          </td>
+          <td>{{ p.static_metrics.stars }}</td>
+          <td style="font-size:0.78rem;color:var(--muted);">{{ p.metadata_refreshed_at[:10] if p.metadata_refreshed_at else '미확인' }}</td>
+          <td style="font-size:0.78rem;color:var(--muted);">{{ p.ai_analyzed_at[:10] if p.ai_analyzed_at else '미기록' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p style="color:var(--muted);margin:12px 0;">이 버킷에 해당하는 항목이 없습니다.</p>
+  {% endif %}
+</form>
+{% endblock %}

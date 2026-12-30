@@ -129,6 +129,47 @@ class CatalogDB:
                 conn.execute(
                     "ALTER TABLE parts_catalog ADD COLUMN community_source TEXT DEFAULT ''"
                 )
+            hygiene_alters: tuple[tuple[str, str], ...] = (
+                ("repo_health", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
+                ("health_reason", "TEXT DEFAULT ''"),
+                ("hygiene_flags_json", "TEXT DEFAULT '[]'"),
+                ("github_etag", "TEXT DEFAULT ''"),
+                ("repo_created_at", "TIMESTAMP DEFAULT NULL"),
+                ("repo_pushed_at", "TIMESTAMP DEFAULT NULL"),
+                ("metadata_refreshed_at", "TIMESTAMP DEFAULT NULL"),
+                ("ai_analyzed_at", "TIMESTAMP DEFAULT NULL"),
+                ("analyzed_commit_sha", "TEXT DEFAULT ''"),
+                ("readme_sha256", "TEXT DEFAULT ''"),
+                ("needs_reanalysis", "INTEGER DEFAULT 0"),
+                ("stars_at_analysis", "INTEGER DEFAULT 0"),
+            )
+            added_ai_analyzed_at = "ai_analyzed_at" not in cols
+            for col_name, col_def in hygiene_alters:
+                if col_name not in cols:
+                    conn.execute(
+                        f"ALTER TABLE parts_catalog ADD COLUMN {col_name} {col_def}"
+                    )
+            if added_ai_analyzed_at:
+                conn.execute(
+                    """
+                    UPDATE parts_catalog
+                    SET ai_analyzed_at = updated_at,
+                        analyzed_commit_sha = last_commit_sha,
+                        stars_at_analysis = stars
+                    WHERE status = 'ANALYZED' AND ai_analyzed_at IS NULL
+                    """
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parts_health ON parts_catalog(repo_health)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parts_reanalysis "
+                "ON parts_catalog(needs_reanalysis) WHERE needs_reanalysis = 1"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_parts_meta_refreshed "
+                "ON parts_catalog(metadata_refreshed_at ASC)"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_parts_manual_summarized_at "
                 "ON parts_catalog(manual_summarized_at DESC) "
@@ -193,12 +234,21 @@ class CatalogDB:
         skill_audit_json = (
             json.dumps(record.skill_audit, ensure_ascii=False) if record.skill_audit else ""
         )
+        hygiene_flags_json = json.dumps(record.hygiene_flags, ensure_ascii=False)
         with self.write_tx() as conn:
             existing_row = conn.execute(
-                "SELECT repo_id FROM parts_catalog WHERE LOWER(repo_id) = LOWER(?) "
+                "SELECT repo_id, repo_health FROM parts_catalog "
+                "WHERE LOWER(repo_id) = LOWER(?) "
                 "ORDER BY (repo_id = ?) DESC LIMIT 1",
                 (record.repo_id, record.repo_id),
             ).fetchone()
+            # Soft-tombstone guard: crawlers must never overwrite SUNSET/QUARANTINED with PENDING.
+            if (
+                existing_row is not None
+                and record.status == "PENDING"
+                and str(existing_row["repo_health"] or "ACTIVE") in {"SUNSET", "QUARANTINED"}
+            ):
+                return
             canonical_repo_id = (
                 str(existing_row["repo_id"]) if existing_row is not None else record.repo_id
             )
@@ -216,7 +266,12 @@ class CatalogDB:
                     problem_solved, key_features_json, embedding_blob, primary_repo_id,
                     drop_stage, drop_reason, use_count, last_used_at,
                     user_rating, adoption_status, analyzed_by,
-                    is_provisional, needs_review, skill_audit_json, retry_count, next_retry_at,
+                    is_provisional, needs_review, skill_audit_json,
+                    repo_health, health_reason, hygiene_flags_json, github_etag,
+                    repo_created_at, repo_pushed_at, metadata_refreshed_at,
+                    ai_analyzed_at, analyzed_commit_sha, readme_sha256,
+                    needs_reanalysis, stars_at_analysis,
+                    retry_count, next_retry_at,
                     error_message, manual_summarized_at, community_source, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
@@ -230,7 +285,12 @@ class CatalogDB:
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?,
+                    ?, ?,
                     ?, ?, ?, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT(repo_id) DO UPDATE SET
@@ -280,6 +340,38 @@ class CatalogDB:
                     is_provisional = excluded.is_provisional,
                     needs_review = excluded.needs_review,
                     skill_audit_json = excluded.skill_audit_json,
+                    repo_health = excluded.repo_health,
+                    health_reason = excluded.health_reason,
+                    hygiene_flags_json = excluded.hygiene_flags_json,
+                    github_etag = CASE
+                        WHEN excluded.github_etag != '' THEN excluded.github_etag
+                        ELSE parts_catalog.github_etag
+                    END,
+                    repo_created_at = COALESCE(
+                        excluded.repo_created_at, parts_catalog.repo_created_at
+                    ),
+                    repo_pushed_at = COALESCE(
+                        excluded.repo_pushed_at, parts_catalog.repo_pushed_at
+                    ),
+                    metadata_refreshed_at = COALESCE(
+                        excluded.metadata_refreshed_at, parts_catalog.metadata_refreshed_at
+                    ),
+                    ai_analyzed_at = COALESCE(
+                        excluded.ai_analyzed_at, parts_catalog.ai_analyzed_at
+                    ),
+                    analyzed_commit_sha = CASE
+                        WHEN excluded.analyzed_commit_sha != '' THEN excluded.analyzed_commit_sha
+                        ELSE parts_catalog.analyzed_commit_sha
+                    END,
+                    readme_sha256 = CASE
+                        WHEN excluded.readme_sha256 != '' THEN excluded.readme_sha256
+                        ELSE parts_catalog.readme_sha256
+                    END,
+                    needs_reanalysis = excluded.needs_reanalysis,
+                    stars_at_analysis = CASE
+                        WHEN excluded.stars_at_analysis > 0 THEN excluded.stars_at_analysis
+                        ELSE parts_catalog.stars_at_analysis
+                    END,
                     retry_count = excluded.retry_count,
                     next_retry_at = excluded.next_retry_at,
                     error_message = excluded.error_message,
@@ -340,6 +432,18 @@ class CatalogDB:
                     int(record.is_provisional),
                     int(record.needs_review),
                     skill_audit_json,
+                    record.repo_health,
+                    record.health_reason,
+                    hygiene_flags_json,
+                    record.github_etag,
+                    record.repo_created_at,
+                    record.repo_pushed_at,
+                    record.metadata_refreshed_at,
+                    record.ai_analyzed_at,
+                    record.analyzed_commit_sha,
+                    record.readme_sha256,
+                    int(record.needs_reanalysis),
+                    record.stars_at_analysis,
                     record.retry_count,
                     record.next_retry_at,
                     record.error_message,
@@ -1164,7 +1268,190 @@ class CatalogDB:
                 """,
                 (float(review.satisfaction), review.adoption_status, review.repo_id),
             )
+            if review.adoption_status == "DROPPED":
+                norm_tags = {t.strip().lower() for t in review.feedback_tags}
+                if "security_risk" in norm_tags:
+                    conn.execute(
+                        """
+                        UPDATE parts_catalog
+                        SET repo_health = 'QUARANTINED',
+                            health_reason = 'user_dropped_security_risk',
+                            needs_review = 1,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE repo_id = ?
+                        """,
+                        (review.repo_id,),
+                    )
+                elif "broken" in norm_tags:
+                    conn.execute(
+                        """
+                        UPDATE parts_catalog
+                        SET repo_health = 'SUNSET',
+                            health_reason = 'user_dropped_broken',
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE repo_id = ?
+                        """,
+                        (review.repo_id,),
+                    )
             return int(cur.lastrowid)
+
+    def update_repo_health(
+        self,
+        repo_id: str,
+        repo_health: str,
+        *,
+        health_reason: str = "",
+        hygiene_flags: list[str] | None = None,
+        needs_review: bool | None = None,
+        needs_reanalysis: bool | None = None,
+    ) -> bool:
+        """Update lifecycle health state and optional flags for a repository."""
+        sets = [
+            "repo_health = ?",
+            "health_reason = ?",
+            "updated_at = CURRENT_TIMESTAMP",
+        ]
+        params: list[object] = [repo_health, health_reason]
+        if hygiene_flags is not None:
+            sets.append("hygiene_flags_json = ?")
+            params.append(json.dumps(hygiene_flags, ensure_ascii=False))
+        if needs_review is not None:
+            sets.append("needs_review = ?")
+            params.append(int(needs_review))
+        if needs_reanalysis is not None:
+            sets.append("needs_reanalysis = ?")
+            params.append(int(needs_reanalysis))
+        params.append(repo_id)
+        with self.write_tx() as conn:
+            cur = conn.execute(
+                f"UPDATE parts_catalog SET {', '.join(sets)} WHERE repo_id = ?",
+                params,
+            )
+            return cur.rowcount > 0
+
+    def mark_core_paths_drifted(self, repo_id: str) -> bool:
+        """Flag a repository for reanalysis after a HEAD 404 -> commit SHA fallback."""
+        with self.write_tx() as conn:
+            row = conn.execute(
+                "SELECT hygiene_flags_json FROM parts_catalog WHERE repo_id = ?",
+                (repo_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            flags = json.loads(row["hygiene_flags_json"] or "[]")
+            if "CORE_PATHS_DRIFTED" not in flags:
+                flags.append("CORE_PATHS_DRIFTED")
+            conn.execute(
+                """
+                UPDATE parts_catalog
+                SET needs_reanalysis = 1,
+                    hygiene_flags_json = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE repo_id = ?
+                """,
+                (json.dumps(flags, ensure_ascii=False), repo_id),
+            )
+            return True
+
+    def get_hygiene_counts(self) -> dict[str, int]:
+        """Return bucket counts for the Hygiene Triage console."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN repo_health = 'QUARANTINED' THEN 1 ELSE 0 END) AS quarantined,
+                    SUM(CASE WHEN hygiene_flags_json LIKE '%ZOMBIE_HYPE%'
+                        AND repo_health NOT IN ('SUNSET', 'QUARANTINED') THEN 1 ELSE 0 END)
+                        AS zombie,
+                    SUM(CASE WHEN repo_health = 'STALE' THEN 1 ELSE 0 END) AS stale,
+                    SUM(CASE WHEN repo_health = 'PROBATION' THEN 1 ELSE 0 END) AS probation,
+                    SUM(CASE WHEN repo_health = 'ARCHIVED' THEN 1 ELSE 0 END) AS archived,
+                    SUM(CASE WHEN repo_health = 'SUNSET' THEN 1 ELSE 0 END) AS sunset,
+                    SUM(CASE WHEN needs_reanalysis = 1
+                        AND repo_health NOT IN ('SUNSET', 'QUARANTINED') THEN 1 ELSE 0 END)
+                        AS reanalysis
+                FROM parts_catalog
+                WHERE status = 'ANALYZED'
+                """
+            ).fetchone()
+        keys = ("quarantined", "zombie", "stale", "probation", "archived", "sunset", "reanalysis")
+        counts = {k: int((row[k] if row else 0) or 0) for k in keys}
+        counts["all"] = (
+            counts["quarantined"]
+            + counts["zombie"]
+            + counts["stale"]
+            + counts["probation"]
+            + counts["archived"]
+            + counts["reanalysis"]
+        )
+        return counts
+
+    def list_hygiene_parts(self, bucket: str = "all", limit: int = 100) -> list[PartRecord]:
+        """List ANALYZED parts belonging to a specific hygiene triage bucket."""
+        where_map = {
+            "quarantined": "repo_health = 'QUARANTINED'",
+            "zombie": (
+                "hygiene_flags_json LIKE '%ZOMBIE_HYPE%' "
+                "AND repo_health NOT IN ('SUNSET', 'QUARANTINED')"
+            ),
+            "stale": "repo_health = 'STALE'",
+            "probation": "repo_health = 'PROBATION'",
+            "archived": "repo_health = 'ARCHIVED'",
+            "sunset": "repo_health = 'SUNSET'",
+            "reanalysis": "needs_reanalysis = 1 AND repo_health NOT IN ('SUNSET', 'QUARANTINED')",
+            "all": (
+                "(repo_health IN ('QUARANTINED', 'STALE', 'PROBATION', 'ARCHIVED') "
+                "OR hygiene_flags_json LIKE '%ZOMBIE_HYPE%' "
+                "OR needs_reanalysis = 1)"
+            ),
+        }
+        clause = where_map.get(bucket, where_map["all"])
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM parts_catalog
+                WHERE status = 'ANALYZED' AND {clause}
+                ORDER BY
+                    CASE repo_health
+                        WHEN 'QUARANTINED' THEN 0
+                        WHEN 'ARCHIVED' THEN 1
+                        WHEN 'STALE' THEN 2
+                        WHEN 'PROBATION' THEN 3
+                        ELSE 4
+                    END ASC,
+                    is_favorite DESC,
+                    use_count DESC,
+                    total_score DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [_row_to_part(r) for r in rows]
+
+    def find_healthy_alternatives(
+        self,
+        repo_id: str,
+        taxonomy_l2: str,
+        limit: int = 3,
+    ) -> list[PartRecord]:
+        """Recommend top ACTIVE alternatives in the same taxonomy_l2 for warned protected parts."""
+        if not taxonomy_l2:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM parts_catalog
+                WHERE status = 'ANALYZED'
+                  AND repo_health = 'ACTIVE'
+                  AND taxonomy_l2 = ?
+                  AND LOWER(repo_id) != LOWER(?)
+                  AND primary_repo_id IS NULL
+                ORDER BY total_score DESC, stars DESC
+                LIMIT ?
+                """,
+                (taxonomy_l2, repo_id, limit),
+            ).fetchall()
+        return [_row_to_part(r) for r in rows]
 
     def list_part_reviews(self, repo_id: str, limit: int = 20) -> list[PartReview]:
         """Return historical reviews for a repository ordered newest first."""
@@ -1557,6 +1844,52 @@ def _row_to_part(row: sqlite3.Row) -> PartRecord:
             json.loads(row["skill_audit_json"])
             if "skill_audit_json" in row.keys() and row["skill_audit_json"]
             else None
+        ),
+        repo_health=(
+            row["repo_health"]
+            if "repo_health" in row.keys() and row["repo_health"]
+            else "ACTIVE"
+        ),
+        health_reason=(
+            str(row["health_reason"] or "") if "health_reason" in row.keys() else ""
+        ),
+        hygiene_flags=(
+            json.loads(row["hygiene_flags_json"] or "[]")
+            if "hygiene_flags_json" in row.keys()
+            else []
+        ),
+        github_etag=(
+            str(row["github_etag"] or "") if "github_etag" in row.keys() else ""
+        ),
+        repo_created_at=(
+            row["repo_created_at"] if "repo_created_at" in row.keys() else None
+        ),
+        repo_pushed_at=(
+            row["repo_pushed_at"] if "repo_pushed_at" in row.keys() else None
+        ),
+        metadata_refreshed_at=(
+            row["metadata_refreshed_at"]
+            if "metadata_refreshed_at" in row.keys()
+            else None
+        ),
+        ai_analyzed_at=(
+            row["ai_analyzed_at"] if "ai_analyzed_at" in row.keys() else None
+        ),
+        analyzed_commit_sha=(
+            str(row["analyzed_commit_sha"] or "")
+            if "analyzed_commit_sha" in row.keys()
+            else ""
+        ),
+        readme_sha256=(
+            str(row["readme_sha256"] or "") if "readme_sha256" in row.keys() else ""
+        ),
+        needs_reanalysis=(
+            bool(row["needs_reanalysis"]) if "needs_reanalysis" in row.keys() else False
+        ),
+        stars_at_analysis=(
+            int(row["stars_at_analysis"] or 0)
+            if "stars_at_analysis" in row.keys()
+            else 0
         ),
         retry_count=row["retry_count"],
         next_retry_at=row["next_retry_at"],

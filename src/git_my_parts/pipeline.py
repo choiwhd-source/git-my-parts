@@ -10,6 +10,12 @@ import httpx
 from google import genai
 from google.genai import types
 
+from git_my_parts.collector.hygiene_scanner import (
+    compute_days_ago,
+    compute_readme_fingerprint,
+    resolve_repo_health,
+    scan_security_hygiene,
+)
 from git_my_parts.collector.manifest_fetcher import fetch_manifests
 from git_my_parts.collector.preprocessor import (
     DEFAULT_MIN_STARS,
@@ -145,6 +151,7 @@ class RepoPipeline:
                 )
             meta_resp.raise_for_status()
             meta = meta_resp.json()
+            meta_etag = meta_resp.headers.get("ETag", "")
             canonical_repo_id = str(meta.get("full_name") or repo_id)
             branch = str(meta.get("default_branch", "main"))
 
@@ -208,6 +215,7 @@ class RepoPipeline:
 
         return {
             "meta": meta,
+            "etag": meta_etag,
             "branch": branch,
             "commit_sha": commit_sha,
             "entries": entries,
@@ -426,15 +434,77 @@ class RepoPipeline:
                 if vec is not None:
                     embedding_blob = vector_to_blob(vec)
 
+            tree_paths = [e.path for e in bundle["entries"]]
             skill_audit_report = evaluate_skill_static(
-                [e.path for e in bundle["entries"]],
+                tree_paths,
                 bundle["readme_text"],
                 str(bundle.get("skill_md_text") or ""),
             )
-            skill_audit_dict = (
+            files_to_scan: list[tuple[str, str]] = []
+            if bundle["readme_text"]:
+                files_to_scan.append(("README.md", bundle["readme_text"]))
+            if bundle.get("skill_md_text"):
+                files_to_scan.append(("SKILL.md", str(bundle["skill_md_text"])))
+            sec_result = scan_security_hygiene(
+                files_to_scan,
+                tree_paths=tree_paths,
+                has_license=bool(bundle["meta"].get("license")),
+                stars=pre.static_metrics.stars,
+                forks=pre.static_metrics.forks,
+            )
+            skill_audit_dict: dict[str, Any] | None = (
                 skill_audit_report.model_dump()
                 if (skill_audit_report.is_skill_repo or skill_audit_report.security_warnings)
                 else None
+            )
+            if sec_result.high_warnings or sec_result.medium_flags:
+                skill_audit_dict = dict(skill_audit_dict or {})
+                existing_sec = list(skill_audit_dict.get("security_warnings") or [])
+                for w in (*sec_result.high_warnings, *sec_result.medium_flags):
+                    if w not in existing_sec:
+                        existing_sec.append(w)
+                skill_audit_dict["security_warnings"] = existing_sec
+                skill_audit_dict["has_high_risk_security"] = (
+                    bool(skill_audit_dict.get("has_high_risk_security"))
+                    or sec_result.risk_level == "HIGH"
+                )
+                skill_audit_dict["risk_level"] = sec_result.risk_level
+
+            now_utc = datetime.now(tz=UTC)
+            now_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
+            repo_created_at = bundle["meta"].get("created_at")
+            repo_pushed_at = bundle["meta"].get("pushed_at")
+            is_archived = bool(bundle["meta"].get("archived", False))
+            repo_age_days = compute_days_ago(repo_created_at, now=now_utc)
+            pushed_days = compute_days_ago(repo_pushed_at, now=now_utc)
+            existing_part = self.db.get_part(repo_id)
+            is_protected = bool(
+                existing_part
+                and (
+                    existing_part.is_favorite
+                    or existing_part.adoption_status == "ADOPTED"
+                    or existing_part.use_count > 0
+                )
+            )
+            sec_level = (
+                "HIGH"
+                if (
+                    skill_audit_report.has_high_risk_security
+                    or sec_result.risk_level == "HIGH"
+                )
+                else sec_result.risk_level
+            )
+            repo_health, health_reason, health_needs_review = resolve_repo_health(
+                is_protected=is_protected,
+                security_risk_level=sec_level,
+                is_archived=is_archived,
+                repo_age_days=repo_age_days,
+                pushed_days_ago=pushed_days,
+                metadata_days_ago=0,
+                component_type=outcome.component_type,
+            )
+            readme_fp = (
+                compute_readme_fingerprint(pre.dieted_readme) if pre.dieted_readme else ""
             )
 
             record = PartRecord(
@@ -465,8 +535,24 @@ class RepoPipeline:
                 drop_reason=outcome.drop_reason,
                 analyzed_by=outcome.analyzed_by,
                 is_provisional=outcome.is_provisional or summary_is_provisional,
-                needs_review=outcome.needs_review or skill_audit_report.has_high_risk_security,
+                needs_review=(
+                    outcome.needs_review
+                    or skill_audit_report.has_high_risk_security
+                    or health_needs_review
+                ),
                 skill_audit=skill_audit_dict,
+                repo_health=repo_health,
+                health_reason=health_reason,
+                hygiene_flags=list(sec_result.medium_flags),
+                github_etag=str(bundle.get("etag") or ""),
+                repo_created_at=repo_created_at,
+                repo_pushed_at=repo_pushed_at,
+                metadata_refreshed_at=now_str,
+                ai_analyzed_at=now_str,
+                analyzed_commit_sha=bundle["commit_sha"],
+                readme_sha256=readme_fp,
+                needs_reanalysis=False,
+                stars_at_analysis=pre.static_metrics.stars,
                 community_source=community_source,
             )
             self.db.upsert_part(record)

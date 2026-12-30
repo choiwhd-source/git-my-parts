@@ -165,3 +165,9 @@
 *   **Phase 1 (0토큰 다중 분류 · 기술 스택 + 가중치 FTS5):** `Decision 1` 확률 분포에서 `secondary_taxonomy_l2` 0토큰 수확, `_parse_manifest_packages()` 보존 기반 0토큰 `tech_stack`, README 기능 지문(`capability_index_text`) 0토큰 수확, `parts_fts` 멱등 재구축 및 `bm25()` 컬럼별 가중치, `build_embed_text()` 단일 헬퍼 통합.
 *   **Phase 2 (조건부 Micro-Probe · 요약 근거 주입):** 기존 `CodeFetcher` + `slicer.py(outline)`(64KB 캡, 429 가드)를 재사용해 짧은 README(`<600자`)/P0 레포 Pre-Stage 3a 1파일 프로브 및 통과 레포 요약 시 `core_*_paths` 1~2개 근거 주입, `[차별점]` 1줄 + `SUMMARY_MAX_OUTPUT_TOKENS=1536` 반영.
 *   **Phase 3 (점진 백필 & 정량 검증):** `profile_version` 기반 `gmp heal` 잔여 할당량 소량 백필(20~30건/일, P0 20% 예약 보호) 및 실제 `data/parts_catalog.db` Grounded Real-Data Gate 검증.
+
+### Phase 6 (품질·신선도·보안 위생): Freshness & Hygiene 파이프라인
+
+*   **Phase A (기반·즉시 격리):** `parts_catalog`에 `repo_health` 6종 상태(`ACTIVE`/`STALE`/`PROBATION`/`ARCHIVED`/`SUNSET`/`QUARANTINED`) 및 신선도·지문 컬럼을 도입한다. `HybridSearchEngine` 기본 필터에서 `ARCHIVED`/`SUNSET`/`QUARANTINED`를 제외하고 `PROBATION`/`STALE`은 배지·소폭 감점과 함께 노출한다. `record_part_review`의 `DROPPED` + 위험 사유 즉시 퇴출/격리, MCP 신선도·보안 배지, `fetch_part_code` 404 SHA 폴백 시 Drift 자동 마킹을 적용한다.
+*   **Phase B (0토큰 자동화 & 일괄 정리):** ETag(`If-None-Match` / `304`) + Tiered TTL 일일 0토큰 동기화, 도입 직후 0토큰 일괄 백필(`gmp hygiene --backfill`), 무인 Auto-Sunset(404/미사용 아카이브), `ZOMBIE_HYPE`·0토큰 보안 스캔(`skill_audit_json` 재활용), 웹 `/hygiene` 일괄 정리(Triage) 콘솔을 제공한다.
+*   **Phase C (정밀화 & 입구 숙성):** README/Tree/스타 기반 Semantic Drift 감지(`needs_reanalysis = 1`) 후 일일 여유 무료 할당량으로만 점진적 AI 재분석(`gmp heal --reanalyze-limit 5`)을 수행하고, 신생 트렌드 30일 `PROBATION` 숙성 필터를 적용한다.

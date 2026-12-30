@@ -30,6 +30,8 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
   - `only_mcp` (`bool`, 기본값 `False`): MCP 공식 지원 부품만 필터링 여부
   - `only_prompts` (`bool`, 기본값 `False`): 재사용 가능한 시스템 프롬프트/룰셋 포함 부품만 필터링 여부
   - `min_stars` (`int`, 기본값 `0`): 최소 GitHub 스타 수 필터
+  - `include_archived` (`bool`, 기본값 `False`): GitHub 공식 아카이브(`ARCHIVED`) 부품 포함 여부
+  - `include_sunset` (`bool`, 기본값 `False`): 퇴출(`SUNSET`) 부품 포함 여부
   - `limit` (`int`, 기본값 `3`, 최대 `10`): 반환할 후보 개수
 - **Return Schema (JSON):**
   ```json
@@ -64,7 +66,12 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
         "core_spec_paths": ["templates/PRD_TEMPLATE.md", ".claude/CLAUDE.md"],
         "alternatives": [
           {"repo_id": "owner/alt-spec-kit", "total_score": 4.12}
-        ]
+        ],
+        "repo_health": "ACTIVE",
+        "hygiene_flags": [],
+        "metadata_days_ago": 3,
+        "analyzed_days_ago": 12,
+        "freshness_tier": "FRESH"
       }
     ]
   }
@@ -85,10 +92,11 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
     - `"full"`: 줄 수 제한 없이 원본 전체 반환 (최대 안전 상한 100KB/파일).
     - `"outline"`: 문서의 마크다운 헤더 목차(`#`, `##`, `###`) 또는 코드의 함수/클래스 시그니처와 독스트링 구조만 빠르게 확인.
 - **실패 복구, 보안, 캐싱 및 실사용(ROI) 트래킹 전략:**
-  1. **커밋 SHA 폴백 및 리다이렉트 추종:** 이전·이름 변경 저장소 대응을 위해 Raw URL 추출 클라이언트에 `follow_redirects=True, max_redirects=5`를 적용한다. 기본 브랜치(`HEAD`)에서 파일 경로가 이동·삭제되어 `404 Not Found`가 발생할 경우, DB에 기록된 분석 시점의 `last_commit_sha` 기준으로 Raw URL(`https://raw.githubusercontent.com/{repo_id}/{last_commit_sha}/{path}`)을 재요청하여 **100% 추출 성공률**을 보장한다.
-  2. **경로 순회(Path Traversal) 방어:** `file_paths` 입력 및 로컬 캐시 저장 시 `..`, 절대 경로, null 바이트를 거부하고 `Path.resolve()` 결과가 캐시 루트(`.cache/raw_files/`) 하위인지 검증한다.
-  3. **로컬 디스크 LRU 캐시:** 한 번 가져온 파일은 로컬 `.cache/raw_files/{repo_id}/{sha}/`에 캐싱(최대 용량 200MB 상한, LRU 정리)하여 동일 부품 재조회 시 네트워크 대기 시간 **0초**로 응답한다.
-  4. **실사용 카운트(`use_count`) 자동 기록:** 단순 검색 목록 노출(`search_parts`)과 구분하여, 실제로 코드나 기획 템플릿을 꺼내 간 `fetch_part_code` 호출 시점에만 `parts_catalog`의 `use_count = use_count + 1` 및 `last_used_at = CURRENT_TIMESTAMP`를 갱신한다. 이 데이터는 월간 자가 진단(Self-Audit)에서 내가 실제로 선호하는 부품의 루브릭 가중치를 역산하는 핵심 지표로 활용된다.
+  1. **보안 격리 차단 (`QUARANTINED`):** `repo_health == 'QUARANTINED'` 레포는 추출 요청을 즉시 거부하고 격리 사유(`health_reason`, 보안 감사 요약)를 반환해 악성/인젝션 부품의 IDE 유입을 원천 차단한다.
+  2. **커밋 SHA 폴백 및 리다이렉트 추종 (+ Drift 자동 감지):** 이전·이름 변경 저장소 대응을 위해 Raw URL 추출 클라이언트에 `follow_redirects=True, max_redirects=5`를 적용한다. 기본 브랜치(`HEAD`)에서 파일 경로가 이동·삭제되어 `404 Not Found`가 발생할 경우, DB에 기록된 분석 시점의 `last_commit_sha` 기준으로 Raw URL(`https://raw.githubusercontent.com/{repo_id}/{last_commit_sha}/{path}`)을 재요청하여 **100% 추출 성공률**을 보장한다. 이때 SHA 폴백이 발생했다는 것 자체가 경로 리팩터링/삭제의 증거이므로, DB에 `needs_reanalysis = 1`과 `CORE_PATHS_DRIFTED` 플래그를 자동 기록하고 응답 메타(`"core_paths_drifted": true`)로 경고한다.
+  3. **경로 순회(Path Traversal) 방어:** `file_paths` 입력 및 로컬 캐시 저장 시 `..`, 절대 경로, null 바이트를 거부하고 `Path.resolve()` 결과가 캐시 루트(`.cache/raw_files/`) 하위인지 검증한다.
+  4. **로컬 디스크 LRU 캐시:** 한 번 가져온 파일은 로컬 `.cache/raw_files/{repo_id}/{sha}/`에 캐싱(최대 용량 200MB 상한, LRU 정리)하여 동일 부품 재조회 시 네트워크 대기 시간 **0초**로 응답한다.
+  5. **실사용 카운트(`use_count`) 자동 기록:** 단순 검색 목록 노출(`search_parts`)과 구분하여, 실제로 코드나 기획 템플릿을 꺼내 간 `fetch_part_code` 호출 시점에만 `parts_catalog`의 `use_count = use_count + 1` 및 `last_used_at = CURRENT_TIMESTAMP`를 갱신한다. 이 데이터는 월간 자가 진단(Self-Audit)에서 내가 실제로 선호하는 부품의 루브릭 가중치를 역산하는 핵심 지표로 활용된다.
 
 ---
 
@@ -127,6 +135,7 @@ Python `FastMCP` SDK를 사용하여 로컬(`stdio`, MVP 기본) 및 원격(`SSE
 IDE에서 부품을 실제 프로젝트에 적용해 본 뒤, 만족도·채택 상태·트러블슈팅 메모·AI 피드백 태그를 즉시 기록한다. 기록된 최신 리뷰는 이후 `search_parts` 및 `fetch_part_code`의 `my_review` 필드로 자동 반환되어 AI가 과거 함정 메모를 사전 참고할 수 있게 한다.
 
 - **Parameters:** `repo_id` (`str`), `satisfaction` (`1~5`), `adoption_status` (`'TRIED' | 'ADOPTED' | 'DROPPED'`), `project_name` (`str`, 선택), `review_note` (`str`, 선택), `feedback_tags` (`list[str] | None`, 선택)
+- **즉시 격리 규칙:** `adoption_status == 'DROPPED'`이면서 `feedback_tags`에 `'security_risk'`가 포함되면 즉시 `repo_health = 'QUARANTINED'`, `'broken'`이 포함되면 즉시 `repo_health = 'SUNSET'`(`health_reason = 'user_dropped'`)으로 전환하여 단순 감점에 그치지 않고 검색 풀에서 격리한다.
 
 ---
 
@@ -161,9 +170,10 @@ Oracle Cloud Always Free VPS(Ubuntu, 1GB RAM) 단일 서버 위에서 **자동 �
   3. **부품 수정·보완·정리:** **상세 페이지 최상단 읽기 전용 방식 A 5섹션 실무 브리핑 카드(`[핵심 동작]`, `[주요 특징]`, `[언제 쓰나]`, `[빠른 활용법]` 인라인 코드 복사 버튼, `[전제조건]` 및 키워드 칩; 구 포맷 안전 폴백 포함)**, **기본 접힘 상태의 편집 아코디언(`<details class="edit-accordion">`) 내부** `component_type`, `taxonomy_l2`(`taxonomy_l1` 자동 재파생), `one_line_pitch`, `problem_solved`(확장 편집 영역 `rows=10`), `key_features`, `core_*_paths` 직접 편집, `AI 요약 재생성`(`POST /parts/{repo_id}/resummarize` 및 `GET` 안전 리다이렉트, `in_progress`·`rate_limited`·`timeout`·`repo_unavailable`·`resummarized` 배너, 삭제·비공개·리다이렉트 루프 실패 시 기존 요약 보존 및 `pageshow` bfcache 버튼 복구), `SKIPPED ↔ ANALYZED` 상태 전환(`/rescue` 내부 요약 재생성에도 동일 동시성·타임아웃·예외 방어 적용), 중복 군집 대표(`primary_repo_id`) 재지정(편집 시 `parts_fts` 트랜잭션 재동기화 보장), **상세 페이지 `Analyzed By` 정식 채점/임시 폴백 배지·스킬 호환/보안 정적 진단 카드(`skill_audit`: 0~100점·호환 하네스·보안 경고) 및 분석 진행 중(`in_progress`)·한도 초과(`rate_limited`)·외부 오류(`error`) 안전 배너**, **실사용 리뷰 및 품질 피드백 태그(`summary_unclear`, `missing_keywords`, `wrong_category`, `overrated`, `collection_noise`) 기록·열람**.
   4. **수동 URL 즉시 분석 & 오답노트:** 웹 폼으로 GitHub URL 제출(`Why Missed?` + P0 분석, `missed_viral_logs`는 동일 `repo_id` 중복 없이 최신 상태로 멱등 갱신) 및 누적 이력 확인. URL 형식이 아닌 일반 키워드 입력 시 대시보드 검색(`/?q=...`)으로 자동 유도한다.
   5. **4탭 구조화 설정 콘솔 (`/settings?tab=sources|keywords|scoring|missed`):** `Sources`(Awesome 씨앗 + Reddit 서브레딧 전용 태그 칩 추가/삭제 및 모바일 확대 `×` 터치 영역), `Keywords`(`dynamic_keywords` + `blocked_keywords`), `Scoring & Gates`(`SYSTEM_CONFIG_SPECS` 수치/선택형 설정만 통일 폭 유지), `Missed Logs`(`OPEN`/`RESOLVED`/`ALL` 상태 분리 및 원클릭 해결/복원) 4탭으로 분리 운영하며 모바일에서는 1줄 가로 터치 스와이프 탭으로 전환된다.
+  6. **위생 정리(Hygiene Triage) 콘솔 (`/hygiene`) & 보호 레포 대체품 추천:** `QUARANTINED`, `ZOMBIE_HYPE`, `STALE`, `PROBATION`, `ARCHIVED`, `SUNSET`, `NEEDS_REANALYSIS` 버킷별 필터와 체크박스 일괄 처리(`SUNSET` / `KEEP` / 격리 해제)를 제공한다. 상세 페이지에는 신선도(`FRESH`/`AGING`/`STALE`)·보안 배지와 명시적 **"지금 최신화(Refresh Now)"** 버튼을 추가하며, 보호 레포(`is_favorite=1` / `ADOPTED` / `use_count > 0`)가 `404`/`ARCHIVED`/`QUARANTINED`로 전이된 경우 동일 `taxonomy_l2` 내 `ACTIVE` 상위 대체품을 자동 추천한다.
 
 ### 4.3 Oracle VPS 무인 운영 (`deploy/`)
-- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp heal --pending-limit 40; rc=$?; gmp backup --keep-days 7 || true; exit $rc` 구조로 크롤링 일시 실패 시에도 일일 힐링과 무중단 SQLite WAL 스냅샷 백업(`data/backups/`, 7일 롤링)이 독립 실행되며, `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
+- `gmp-crawl.timer` (매일/매주): `gmp crawl --track all --limit 20 || true; gmp hygiene --limit 25 || true; gmp heal --pending-limit 40 --reanalyze-limit 5; rc=$?; gmp backup --keep-days 7 || true; exit $rc` 구조로 크롤링·위생 동기화 일시 실패 시에도 일일 힐링·점진 재분석과 무중단 SQLite WAL 스냅샷 백업(`data/backups/`, 7일 롤링)이 독립 실행되며, `.env`에 공개 저장소 읽기 전용 `GITHUB_TOKEN`(Fine-grained PAT)을 설정해 `core 5,000/hr`, `search 30/min` 한도를 확보한다.
 - `gmp-server.service` (`--host 127.0.0.1 --port 8765`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `MemoryMax=550M`): 외부 포트를 닫고 로컬 루프백에만 바인딩한 뒤 `tailscale serve --bg 8765`로 자동 HTTPS 서빙. SQLite WAL + `busy_timeout = 5000`으로 타이머 배치와 충돌 없이 상시 서빙.
 
 ### 4.4 크롬 확장 원클릭 수집 연동 (Chrome Extension, Manifest V3)
