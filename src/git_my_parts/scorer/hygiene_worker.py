@@ -123,8 +123,8 @@ async def _fetch_hygiene_bundle(
     meta_resp = await client.get(f"https://api.github.com/repos/{repo_id}", headers=headers)
     if meta_resp.status_code == 304:
         return {"status": 304}
-    if meta_resp.status_code == 404:
-        return {"status": 404}
+    if meta_resp.status_code in {404, 451}:
+        return {"status": meta_resp.status_code}
     if is_github_rate_limit_response(meta_resp):
         raise GitHubRateLimitError(f"GitHub rate limit exceeded for {repo_id}")
     meta_resp.raise_for_status()
@@ -254,7 +254,7 @@ async def run_hygiene_pass(
                         )
                 continue
 
-            if status_code == 404:
+            if status_code in {404, 451}:
                 new_health, new_reason, set_review = resolve_repo_health(
                     is_protected=protected,
                     current_health=part.repo_health,
@@ -262,6 +262,8 @@ async def run_hygiene_pass(
                     http_404=True,
                     component_type=part.component_type,
                 )
+                if status_code == 451:
+                    new_reason = "http_451_dmca"
                 if new_health == "SUNSET":
                     sunset += 1
                 updated += 1

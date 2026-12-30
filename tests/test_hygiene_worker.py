@@ -134,3 +134,30 @@ def test_web_hygiene_triage_and_bulk_actions(tmp_path: Path) -> None:
     )
     assert unq.status_code == 303
     assert db.get_part("acme/bad-one").repo_health == "ACTIVE"  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_hygiene_worker_treats_http_451_as_sunset_dmca(tmp_path: Path) -> None:
+    db = CatalogDB(tmp_path / "dmca.db")
+    db.initialize()
+    _seed_part(db, "acme/dmca-unprotected")
+    _seed_part(db, "acme/dmca-fav", is_favorite=True)
+
+    async def fake_fetcher(repo_id: str, etag: str) -> dict[str, object]:
+        return {"status": 451}
+
+    stats = await run_hygiene_pass(db, backfill=True, limit=0, fetcher=fake_fetcher)
+    assert stats.checked == 2
+    assert stats.sunset == 1
+    assert stats.failed == 0
+
+    unprot = db.get_part("acme/dmca-unprotected")
+    assert unprot is not None
+    assert unprot.repo_health == "SUNSET"
+    assert unprot.health_reason == "http_451_dmca"
+
+    fav = db.get_part("acme/dmca-fav")
+    assert fav is not None
+    assert fav.repo_health == "STALE"
+    assert fav.health_reason == "http_451_dmca"
+    assert fav.needs_review is True

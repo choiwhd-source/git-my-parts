@@ -36,11 +36,26 @@ _OBFUSCATION_EXEC_RE = re.compile(
     r"(?:base64\s+(?:-d|--decode)|eval\s*[\(\"\'$]|\bpython3?\s+-c\s+['\"]import\s+base64)",
     re.IGNORECASE,
 )
-_EXFIL_PATTERN_RE = re.compile(
-    r"(?:curl|wget|fetch|requests\.post|httpx\.post)[^\n]{0,200}"
-    r"(?:\.env\b|~/\.ssh\b|/\.ssh/|id_rsa|cookies\.sqlite|chrome.*login\s*data|aws_secret_access_key)",
+_BASE64_PIPE_SHELL_RE = re.compile(
+    r"base64\s+(?:-d|--decode)[^\n]{0,120}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b",
     re.IGNORECASE,
 )
+_BIDI_OVERRIDE_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+_EXFIL_PATTERN_RE = re.compile(
+    r"(?:curl|wget)[^\n]{0,160}"
+    r"(?:(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|-T)\s+[^\s]*@?"
+    r"(?:[^\s]*\.env\b|[^\s]*\.ssh[/\\]|[^\s]*id_rsa|[^\s]*cookies\.sqlite)"
+    r"|\$\(\s*cat\s+[^\)]*(?:\.env\b|\.ssh|id_rsa))",
+    re.IGNORECASE,
+)
+
+
+def _is_prompt_or_skill_file(filename: str) -> bool:
+    lower = filename.replace("\\", "/").lower()
+    base = lower.rsplit("/", 1)[-1]
+    if base in {"skill.md", ".cursorrules"} or base.endswith((".mdc", ".prompt")):
+        return True
+    return any(tok in lower for tok in ("prompt", "skill", ".claude/", ".cursor/"))
 _MCP_OR_PROMPT_PATH_MARKERS: tuple[str, ...] = (
     "skill.md",
     ".cursorrules",
@@ -125,10 +140,18 @@ def scan_security_hygiene(
         text = raw_text[:MAX_SCAN_BYTES_PER_FILE]
         scanned += 1
         if _has_suspicious_hidden_unicode(text):
-            msg = f"hidden_unicode_injection:{filename}"
-            if msg not in high_warnings:
-                high_warnings.append(msg)
-        if _PIPE_TO_SHELL_RE.search(text) and _OBFUSCATION_EXEC_RE.search(text):
+            if _is_prompt_or_skill_file(filename) or _BIDI_OVERRIDE_RE.search(text):
+                msg = f"hidden_unicode_injection:{filename}"
+                if msg not in high_warnings:
+                    high_warnings.append(msg)
+            elif "README_HIDDEN_UNICODE" not in medium_flags:
+                medium_flags.append("README_HIDDEN_UNICODE")
+        has_line_pipe_obf = any(
+            _BASE64_PIPE_SHELL_RE.search(line)
+            or (_PIPE_TO_SHELL_RE.search(line) and _OBFUSCATION_EXEC_RE.search(line))
+            for line in text.splitlines()
+        )
+        if has_line_pipe_obf:
             msg = f"obfuscated_pipe_to_shell:{filename}"
             if msg not in high_warnings:
                 high_warnings.append(msg)

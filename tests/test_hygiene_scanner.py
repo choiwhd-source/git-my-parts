@@ -141,3 +141,28 @@ def test_resolve_repo_health_2d_truth_table() -> None:
     assert resolve_repo_health(
         is_protected=False, pushed_days_ago=400, component_type="Prompt_Skill"
     ) == ("ACTIVE", "", False)
+
+
+def test_security_scan_avoids_readme_false_positives() -> None:
+    # Install curl|sh and shell init eval on separate lines must NOT quarantine.
+    starship_like = (
+        "## Install\n"
+        "curl -sS https://starship.rs/install.sh | sh\n\n"
+        "## Setup\n"
+        'eval "$(starship init bash)"\n'
+    )
+    assert scan_security_hygiene([("README.md", starship_like)]).risk_level == "NONE"
+
+    # Prose mentioning curl and .env without exfiltration upload flags must NOT quarantine.
+    docs_like = "Test with curl http://localhost:8000/api after configuring .env file."
+    assert scan_security_hygiene([("README.md", docs_like)]).risk_level == "NONE"
+
+    # Actual base64 decode piped into shell MUST stay HIGH.
+    b64_pipe = "echo payload | base64 -d | sh"
+    assert scan_security_hygiene([("install.sh", b64_pipe)]).risk_level == "HIGH"
+
+    # Multilingual README with ZWNJ softens to MEDIUM; SKILL.md stays HIGH.
+    readme_zwnj = scan_security_hygiene([("README.md", "فارسی\u200cمتن")])
+    assert readme_zwnj.risk_level == "MEDIUM"
+    assert "README_HIDDEN_UNICODE" in readme_zwnj.medium_flags
+    assert scan_security_hygiene([("SKILL.md", "Hidden\u200bprompt")]).risk_level == "HIGH"
